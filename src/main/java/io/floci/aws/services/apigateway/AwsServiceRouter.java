@@ -1,6 +1,8 @@
 package io.floci.aws.services.apigateway;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.acm.AcmJsonHandler;
@@ -13,16 +15,20 @@ import io.floci.aws.services.kinesis.KinesisJsonHandler;
 import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.secretsmanager.SecretsManagerJsonHandler;
 import io.floci.aws.services.sns.SnsJsonHandler;
+import io.floci.aws.services.sns.SnsQueryHandler;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsQueryHandler;
 import io.floci.aws.services.ssm.SsmJsonHandler;
 import io.floci.aws.services.stepfunctions.StepFunctionsJsonHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.regex.Matcher;
 
@@ -43,6 +49,7 @@ public class AwsServiceRouter {
     private final SqsJsonHandler sqsHandler;
     private final SqsQueryHandler sqsQueryHandler;
     private final SnsJsonHandler snsHandler;
+    private final SnsQueryHandler snsQueryHandler;
     private final EventBridgeHandler eventBridgeHandler;
     private final SsmJsonHandler ssmHandler;
     private final KinesisJsonHandler kinesisHandler;
@@ -59,6 +66,7 @@ public class AwsServiceRouter {
                             SqsJsonHandler sqsHandler,
                             SqsQueryHandler sqsQueryHandler,
                             SnsJsonHandler snsHandler,
+                            SnsQueryHandler snsQueryHandler,
                             EventBridgeHandler eventBridgeHandler,
                             SsmJsonHandler ssmHandler,
                             KinesisJsonHandler kinesisHandler,
@@ -73,6 +81,7 @@ public class AwsServiceRouter {
         this.sqsHandler = sqsHandler;
         this.sqsQueryHandler = sqsQueryHandler;
         this.snsHandler = snsHandler;
+        this.snsQueryHandler = snsQueryHandler;
         this.eventBridgeHandler = eventBridgeHandler;
         this.ssmHandler = ssmHandler;
         this.kinesisHandler = kinesisHandler;
@@ -180,7 +189,7 @@ public class AwsServiceRouter {
      * {@code Action=SendMessage&QueueUrl=...&MessageBody=...}. The {@code Action} parameter
      * selects the operation, mirroring {@link io.floci.aws.core.common.AwsQueryController}.
      *
-     * @param service the AWS service name from the URI (e.g., "sqs")
+     * @param service the AWS service name from the URI (e.g., "sqs", "sns")
      * @param params  the parsed form parameters, including {@code Action}
      * @param region  the AWS region
      * @return the service response (query-protocol XML)
@@ -197,6 +206,7 @@ public class AwsServiceRouter {
         try {
             return switch (service) {
                 case "sqs" -> sqsQueryHandler.handle(action, params, region);
+                case "sns" -> snsQueryHandler.handle(action, params, region);
                 default -> throw new AwsException("UnknownService",
                         "Unsupported AWS query-protocol service integration: " + service, 400);
             };
@@ -206,5 +216,61 @@ public class AwsServiceRouter {
             throw new AwsException("InternalError",
                     e.getMessage() != null ? e.getMessage() : "Service invocation failed", 500);
         }
+    }
+
+    /**
+     * The query-protocol request a rendered form body makes to {@code target}: its parameters, with {@code Action}
+     * the URI's and, for an SQS {@code path/} URI, {@code QueueUrl} the path's last segment where the body leaves
+     * them out.
+     */
+    public static MultivaluedMap<String, String> queryRequest(IntegrationTarget target, String body) {
+        MultivaluedMap<String, String> params = formParameters(body);
+        if (target.action() != null && params.getFirst("Action") == null) {
+            params.putSingle("Action", target.action());
+        }
+        if ("sqs".equals(target.service()) && target.path() != null && !params.containsKey("QueueUrl")) {
+            String resourcePath = target.path();
+            int lastSlash = resourcePath.lastIndexOf('/');
+            params.putSingle("QueueUrl", lastSlash >= 0 && lastSlash < resourcePath.length() - 1
+                    ? resourcePath.substring(lastSlash + 1) : resourcePath);
+        }
+        return params;
+    }
+
+    /** A service response's body as text, a JSON entity serialized; null when it has none. */
+    public static String responseText(Response response, ObjectMapper objectMapper) {
+        Object entity = response.getEntity();
+        if (entity instanceof JsonNode node) {
+            try {
+                return objectMapper.writeValueAsString(node);
+            } catch (JsonProcessingException e) {
+                LOG.debugv("Could not serialize a service response: {0}", e.getMessage());
+                return node.toString();
+            }
+        }
+        return entity != null ? entity.toString() : null;
+    }
+
+    /**
+     * Parses an {@code application/x-www-form-urlencoded} body into a {@link MultivaluedMap},
+     * matching the form parameters an AWS query-protocol handler expects. Both keys and values
+     * are URL-decoded. Parameters without a value (e.g. a bare {@code "Key"}) map to an empty string.
+     */
+    public static MultivaluedMap<String, String> formParameters(String body) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        if (body == null || body.isEmpty()) {
+            return params;
+        }
+        for (String pair : body.split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String key = eq >= 0 ? pair.substring(0, eq) : pair;
+            String value = eq >= 0 ? pair.substring(eq + 1) : "";
+            params.add(URLDecoder.decode(key, StandardCharsets.UTF_8),
+                    URLDecoder.decode(value, StandardCharsets.UTF_8));
+        }
+        return params;
     }
 }

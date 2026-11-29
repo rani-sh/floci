@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
@@ -278,7 +279,7 @@ public class WebSocketHandler {
         } else {
             // No $connect route — complete the upgrade directly
             completeUpgrade(ctx, connectionId, apiId, stageName, region,
-                    connectedAt, sourceIp, userAgent);
+                    connectedAt, sourceIp, userAgent, null);
         }
     }
 
@@ -319,8 +320,7 @@ public class WebSocketHandler {
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
             if (result.functionError() != null) {
-                LOG.debugv("$connect Lambda returned function error: {0}, rejecting upgrade for API {1}",
-                        result.functionError(), apiId);
+                warnIntegrationFailed("$connect", connectionId, result.functionError());
                 ctx.response().setStatusCode(500).end();
                 return;
             }
@@ -328,7 +328,7 @@ public class WebSocketHandler {
             if (result.statusCode() >= 200 && result.statusCode() <= 299) {
                 // 2xx — complete the WebSocket upgrade with response headers from Lambda
                 completeUpgradeWithHeaders(ctx, connectionId, apiId, stageName, region,
-                        connectedAt, sourceIp, userAgent, result.headers());
+                        connectedAt, sourceIp, userAgent, result.headers(), authorizerContext);
             } else {
                 // Non-2xx — reject the upgrade
                 LOG.debugv("$connect route returned status {0}, rejecting upgrade for API {1}",
@@ -353,15 +353,19 @@ public class WebSocketHandler {
 
     /**
      * Complete the WebSocket upgrade, register the connection, and attach message/close handlers.
+     *
+     * @param authorizerContext what the {@code $connect} authorizer returned, kept for the connection's messages,
+     *                          or null
      */
     private void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
                                  String stageName, String region, long connectedAt,
-                                 String sourceIp, String userAgent) {
+                                 String sourceIp, String userAgent, Map<String, Object> authorizerContext) {
         ctx.request().toWebSocket().onSuccess(ws -> {
             // Register the connection
             ConnectionInfo connectionInfo = new ConnectionInfo(
                     connectionId, apiId, stageName, region,
                     connectedAt, connectedAt, sourceIp, userAgent);
+            connectionInfo.setAuthorizer(authorizerContext);
             connectionManager.register(connectionId, connectionInfo, ws);
 
             LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
@@ -412,7 +416,8 @@ public class WebSocketHandler {
     private void completeUpgradeWithHeaders(RoutingContext ctx, String connectionId, String apiId,
                                             String stageName, String region, long connectedAt,
                                             String sourceIp, String userAgent,
-                                            Map<String, String> responseHeaders) {
+                                            Map<String, String> responseHeaders,
+                                            Map<String, Object> authorizerContext) {
         // Add custom headers to the upgrade response before completing the WebSocket handshake
         if (responseHeaders != null && !responseHeaders.isEmpty()) {
             for (Map.Entry<String, String> header : responseHeaders.entrySet()) {
@@ -425,7 +430,8 @@ public class WebSocketHandler {
                 ctx.response().putHeader(header.getKey(), header.getValue());
             }
         }
-        completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent,
+                authorizerContext);
     }
 
     /**
@@ -578,10 +584,14 @@ public class WebSocketHandler {
         String sourceIp = connectionInfo != null ? connectionInfo.getSourceIp() : "127.0.0.1";
         String userAgent = connectionInfo != null ? connectionInfo.getUserAgent() : "";
 
-        // Build MESSAGE proxy event
-        String eventJson = proxyEventBuilder.buildMessageEvent(
-                connectionId, effectiveRouteKey, apiId, stageName, region,
-                connectedAt, message, sourceIp, userAgent, stageVariables, isBinary);
+        // The request a proxy integration gets as its MESSAGE event and a non-proxy one's templates read.
+        // A message id has the form of a connection id.
+        WebSocketRequestContext requestContext = new WebSocketRequestContext(connectionId, effectiveRouteKey,
+                "MESSAGE", apiId, stageName, AwsEndpoints.executeApiHost(apiId, region),
+                UUID.randomUUID().toString(), UUID.randomUUID().toString(), generateConnectionId(), connectedAt,
+                System.currentTimeMillis(), sourceIp, userAgent, message,
+                connectionInfo != null ? connectionInfo.getAuthorizer() : null);
+        String eventJson = proxyEventBuilder.buildMessageEvent(requestContext, stageVariables, isBinary);
 
         // Invoke integration on a worker thread to avoid blocking the event loop
         final Integration finalIntegration = integration;
@@ -590,10 +600,13 @@ public class WebSocketHandler {
         final String finalConnectionId = connectionId;
         vertx.executeBlocking(() -> {
             return integrationInvoker.invoke(region, finalIntegration, eventJson,
-                    finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
+                    finalStageVariables, Collections.emptyMap(), Collections.emptyMap(), requestContext);
         }).onSuccess(result -> {
+            if (result.functionError() != null) {
+                warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
+            }
             // Route response handling (Requirements 5.1–5.3)
-            if (finalRoute.getRouteResponseSelectionExpression() != null && result.body() != null) {
+            if (result.body() != null && answersClient(region, apiId, finalRoute)) {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
@@ -647,6 +660,7 @@ public class WebSocketHandler {
         long connectedAt = connectionInfo != null ? connectionInfo.getConnectedAt() : System.currentTimeMillis();
         String sourceIp = connectionInfo != null ? connectionInfo.getSourceIp() : "127.0.0.1";
         String userAgent = connectionInfo != null ? connectionInfo.getUserAgent() : "";
+        Map<String, Object> authorizerContext = connectionInfo != null ? connectionInfo.getAuthorizer() : null;
 
         // Unregister the connection IMMEDIATELY so it is gone from the maps right away
         connectionManager.unregister(connectionId);
@@ -681,20 +695,21 @@ public class WebSocketHandler {
             // Build DISCONNECT proxy event
             String eventJson = proxyEventBuilder.buildDisconnectEvent(
                     connectionId, apiId, stageName, region, connectedAt,
-                    sourceIp, userAgent, stageVariables);
+                    sourceIp, userAgent, stageVariables, authorizerContext);
 
             // Execute the blocking Lambda invocation on a worker thread
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
-            vertx.executeBlocking(() -> {
-                integrationInvoker.invoke(region, finalIntegration, eventJson,
+            vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
+                return integrationInvoker.invoke(region, finalIntegration, eventJson,
                         finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
-                return null;
             }).onComplete(ar -> {
                 if (ar.failed()) {
                     // $disconnect errors must never prevent cleanup — log and continue
                     LOG.warnv("Error invoking $disconnect route for connection {0}: {1}",
                             connectionId, ar.cause().getMessage());
+                } else if (ar.result().functionError() != null) {
+                    warnIntegrationFailed("$disconnect", connectionId, ar.result().functionError());
                 }
             });
         }
@@ -722,6 +737,29 @@ public class WebSocketHandler {
         byte[] bytes = new byte[9];
         ThreadLocalRandom.current().nextBytes(bytes);
         return Base64Url.encode(bytes);
+    }
+
+    /**
+     * Whether a route sends its integration's response back to the client. AWS does when the route has a route
+     * response selection expression, or a route response even without one, such as the {@code $default} route
+     * response Terraform creates beside a route that sets no expression. A route with neither is one-way.
+     */
+    private boolean answersClient(String region, String apiId, Route route) {
+        if (route.getRouteResponseSelectionExpression() != null) {
+            return true;
+        }
+        try {
+            return !apiGatewayV2Service.getRouteResponses(region, apiId, route.getRouteId()).isEmpty();
+        } catch (AwsException e) {
+            LOG.debugv("Could not read the route responses of route {0}: {1}", route.getRouteKey(), e.getMessage());
+            return false;
+        }
+    }
+
+    /** Logs an integration that answered with an error, once, naming the route and connection it served. */
+    private static void warnIntegrationFailed(String routeKey, String connectionId, String error) {
+        LOG.warnv("Integration invocation failed for route {0} on connection {1}: {2}", routeKey, connectionId,
+                error);
     }
 
     /**

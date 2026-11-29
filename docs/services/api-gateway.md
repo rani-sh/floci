@@ -1236,8 +1236,10 @@ ws://localhost:4566/ws/{apiId}/{stageName}
 | Stage variable substitution in integration URIs | ✅ |
 | AWS_PROXY integration (Lambda) | ✅ |
 | AWS integration (Lambda with VTL templates) | ✅ |
+| AWS integration (service action, e.g. `sns:action/Publish`) | ✅ |
 | HTTP_PROXY integration | ✅ |
 | HTTP integration (with VTL templates) | ✅ |
+| `RequestParameters` header and query string mapping (AWS and HTTP integrations) | ✅ |
 | MOCK integration | ✅ |
 | GoneException (410) for disconnected connections | ✅ |
 | Binary frame support (`isBase64Encoded: true`) | ✅ |
@@ -1264,6 +1266,31 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
   - `ws://localhost:4566/ws/{apiId}/{stage}` — the explicit path form
 
   The `@connections` management API is likewise reachable on the execute-api host (`http://{apiId}.execute-api.{region}.localhost:4566/{stage}/@connections/{connectionId}`).
+- **Route responses**: a route sends its integration's response back to the client when it has a
+  `routeResponseSelectionExpression` or a route response, such as the `$default` route response Terraform creates
+  beside a route that sets no expression, as on AWS. A route with neither is one-way.
+- **Authorizer context**: what the `$connect` Lambda authorizer returned, its `context` with its `principalId`,
+  is kept for the connection. Every `AWS_PROXY` and `HTTP_PROXY` event of the connection, CONNECT, MESSAGE and
+  DISCONNECT, carries it as `requestContext.authorizer`, as on AWS.
+- **Non-proxy integrations** (`AWS`, `HTTP`): on a message route, a request template reads the message as
+  `$input` (`$input.body`, `$input.json(...)`, `$input.path(...)`) and the WebSocket `$context` variables:
+  `connectionId`, `requestId` and `messageId` (new for every message), `routeKey`, `eventType`, `stage`,
+  `apiId`, `domainName`, `connectedAt`, `requestTimeEpoch`, `identity.sourceIp`, and `authorizer.<key>` and
+  `authorizer.principalId`, which the `$connect` authorizer returned and the connection keeps for every later
+  message. `RequestParameters` map `integration.request.header.<name>` and
+  `integration.request.querystring.<name>` from a static `'value'`, `context.<name>`, `stageVariables.<name>` or
+  `route.request.body.<path>`.
+- **AWS service integrations**: an `AWS` integration whose URI names a service action
+  (`arn:aws:apigateway:<region>:<service>:action/<Action>`, or `path/...`) calls that service. The rendered
+  request is sent in the query protocol when the mapped `Content-Type` is `application/x-www-form-urlencoded`
+  (SNS and SQS), and as JSON otherwise. With IAM enforcement on, the integration's `credentialsArn` has to trust
+  `apigateway.amazonaws.com` and be allowed the action on the resource the request names; with it off, the role
+  is not checked. A failed call is logged as a `WARN` naming the route and the connection.
+- **Deviations**: an `AWS` (Lambda) or `HTTP` integration with no request template still receives the MESSAGE
+  proxy event rather than the message itself, and templates on `$connect` and `$disconnect` read the proxy event.
+  A WebSocket integration's `passthroughBehavior` is stored and returned by the management APIs, but not applied:
+  `NEVER` does not reject a message no template matches. An HTTP API integration ignores it, as AWS supports it
+  only for WebSocket APIs, and CloudFormation accepts `PassthroughBehavior` and ignores it.
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
 - **Max connection duration**: 2 hours (matching AWS). Connections are closed automatically.
 - **Payload size limit**: 128 KB per frame (matching AWS). Oversized messages receive an error frame.

@@ -399,6 +399,12 @@ class WebSocketLambdaAuthorizerTest {
 
             JsonNode requestContext = event.get("requestContext");
             assertNotNull(requestContext, "Event should have requestContext");
+            assertEquals("MESSAGE", requestContext.path("eventType").asText());
+            JsonNode authorizer = requestContext.path("authorizer");
+            assertEquals("user456", authorizer.path("principalId").asText(),
+                    "A MESSAGE event should carry the $connect authorizer's principalId");
+            assertEquals("user456", authorizer.path("userId").asText());
+            assertEquals("admin", authorizer.path("role").asText());
 
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
             Thread.sleep(500);

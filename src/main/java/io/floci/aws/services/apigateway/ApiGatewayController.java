@@ -2945,6 +2945,9 @@ public class ApiGatewayController {
         if (i.getTemplateSelectionExpression() != null) {
             node.put("templateSelectionExpression", i.getTemplateSelectionExpression());
         }
+        if (i.getPassthroughBehavior() != null) {
+            node.put("passthroughBehavior", i.getPassthroughBehavior());
+        }
         if (i.getIntegrationMethod() != null) {
             node.put("integrationMethod", i.getIntegrationMethod());
         }

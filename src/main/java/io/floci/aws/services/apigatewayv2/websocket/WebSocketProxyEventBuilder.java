@@ -56,16 +56,10 @@ public class WebSocketProxyEventBuilder {
         putMultiValueQueryStringParameters(event, queryParams);
         putStageVariables(event, stageVariables);
 
-        ObjectNode requestContext = buildRequestContext(connectionId, "$connect", "CONNECT",
-                apiId, stageName, region, connectedAt, sourceIp, userAgent);
-
-        // Include authorizer context in requestContext if present
-        if (authorizerContext != null && !authorizerContext.isEmpty()) {
-            ObjectNode authorizerNode = objectMapper.valueToTree(authorizerContext);
-            requestContext.set("authorizer", authorizerNode);
-        }
-
-        event.set("requestContext", requestContext);
+        event.set("requestContext", requestContext(new WebSocketRequestContext(connectionId, "$connect", "CONNECT",
+                apiId, stageName, buildDomainName(apiId, region), UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(), null, connectedAt, System.currentTimeMillis(), sourceIp, userAgent, null,
+                authorizerContext)));
 
         event.put("isBase64Encoded", false);
 
@@ -77,33 +71,17 @@ public class WebSocketProxyEventBuilder {
     }
 
     /**
-     * Build a MESSAGE event from an incoming WebSocket message.
-     */
-    public String buildMessageEvent(String connectionId, String routeKey, String apiId,
-                                    String stageName, String region, long connectedAt,
-                                    String body, String sourceIp, String userAgent,
-                                    Map<String, String> stageVariables) {
-        return buildMessageEvent(connectionId, routeKey, apiId, stageName, region, connectedAt,
-                body, sourceIp, userAgent, stageVariables, false);
-    }
-
-    /**
-     * Build a MESSAGE event from an incoming WebSocket message with explicit base64 encoding flag.
+     * Build a MESSAGE event for a request whose {@code requestContext} a non-proxy integration's templates read too.
      *
      * @param isBase64Encoded true if the body is base64-encoded binary data
      */
-    public String buildMessageEvent(String connectionId, String routeKey, String apiId,
-                                    String stageName, String region, long connectedAt,
-                                    String body, String sourceIp, String userAgent,
-                                    Map<String, String> stageVariables, boolean isBase64Encoded) {
+    public String buildMessageEvent(WebSocketRequestContext request, Map<String, String> stageVariables,
+                                    boolean isBase64Encoded) {
         ObjectNode event = objectMapper.createObjectNode();
+        event.set("requestContext", requestContext(request));
 
-        ObjectNode requestContext = buildRequestContext(connectionId, routeKey, "MESSAGE",
-                apiId, stageName, region, connectedAt, sourceIp, userAgent);
-        event.set("requestContext", requestContext);
-
-        if (body != null) {
-            event.put("body", body);
+        if (request.body() != null) {
+            event.put("body", request.body());
         } else {
             event.putNull("body");
         }
@@ -120,16 +98,20 @@ public class WebSocketProxyEventBuilder {
 
     /**
      * Build a DISCONNECT event.
+     *
+     * @param authorizerContext what the {@code $connect} authorizer returned for the connection, or null
      */
     public String buildDisconnectEvent(String connectionId, String apiId, String stageName,
                                        String region, long connectedAt,
                                        String sourceIp, String userAgent,
-                                       Map<String, String> stageVariables) {
+                                       Map<String, String> stageVariables,
+                                       Map<String, Object> authorizerContext) {
         ObjectNode event = objectMapper.createObjectNode();
 
-        ObjectNode requestContext = buildRequestContext(connectionId, "$disconnect", "DISCONNECT",
-                apiId, stageName, region, connectedAt, sourceIp, userAgent);
-        event.set("requestContext", requestContext);
+        event.set("requestContext", requestContext(new WebSocketRequestContext(connectionId, "$disconnect",
+                "DISCONNECT", apiId, stageName, buildDomainName(apiId, region), UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(), null, connectedAt, System.currentTimeMillis(), sourceIp, userAgent, null,
+                authorizerContext)));
 
         event.putNull("body");
         putStageVariables(event, stageVariables);
@@ -190,35 +172,8 @@ public class WebSocketProxyEventBuilder {
         }
     }
 
-    private ObjectNode buildRequestContext(String connectionId, String routeKey, String eventType,
-                                           String apiId, String stageName, String region,
-                                           long connectedAt, String sourceIp, String userAgent) {
-        ObjectNode ctx = objectMapper.createObjectNode();
-
-        ctx.put("routeKey", routeKey);
-        ctx.put("eventType", eventType);
-
-        String extendedRequestId = UUID.randomUUID().toString();
-        ctx.put("extendedRequestId", extendedRequestId);
-
-        long now = System.currentTimeMillis();
-        ctx.put("requestTime", formatRequestTime(now));
-        ctx.put("messageDirection", "IN");
-        ctx.put("stage", stageName);
-        ctx.put("connectedAt", connectedAt);
-        ctx.put("requestTimeEpoch", now);
-
-        ObjectNode identity = ctx.putObject("identity");
-        identity.put("sourceIp", sourceIp != null ? sourceIp : "127.0.0.1");
-        identity.put("userAgent", userAgent != null ? userAgent : "");
-
-        String requestId = UUID.randomUUID().toString();
-        ctx.put("requestId", requestId);
-        ctx.put("domainName", buildDomainName(apiId, region));
-        ctx.put("connectionId", connectionId);
-        ctx.put("apiId", apiId);
-
-        return ctx;
+    private ObjectNode requestContext(WebSocketRequestContext request) {
+        return objectMapper.valueToTree(request.variables());
     }
 
     private void putHeaders(ObjectNode event, Map<String, List<String>> headers) {
@@ -297,7 +252,7 @@ public class WebSocketProxyEventBuilder {
                 apiId + "/" + stageName + "/$connect").toString();
     }
 
-    private String formatRequestTime(long epochMillis) {
+    static String formatRequestTime(long epochMillis) {
         ZonedDateTime time = ZonedDateTime.ofInstant(
                 Instant.ofEpochMilli(epochMillis), ZoneOffset.UTC);
         return REQUEST_TIME_FORMATTER.format(time);

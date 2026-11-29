@@ -14,6 +14,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -54,7 +55,7 @@ public class WebSocketAuthorizerService {
      *
      * @param allowed   whether the connection is allowed
      * @param statusCode HTTP status code to return if denied (403 for Deny, 500 for errors, 401 for missing identity)
-     * @param context   authorizer context map (may be null)
+     * @param context   the authorizer's context map with its {@code principalId} (may be null)
      */
     public record AuthorizerResult(boolean allowed, int statusCode, Map<String, Object> context) {
 
@@ -176,14 +177,18 @@ public class WebSocketAuthorizerService {
                 return AuthorizerResult.deny();
             }
 
-            // Extract context map if present
-            Map<String, Object> context = null;
+            // AWS gives the connection's requests the principalId beside the context's own keys.
+            Map<String, Object> context = new LinkedHashMap<>();
             JsonNode contextNode = policy.path("context");
-            if (!contextNode.isMissingNode() && !contextNode.isNull() && contextNode.isObject()) {
-                context = objectMapper.convertValue(contextNode, MAP_TYPE);
+            if (contextNode.isObject()) {
+                context.putAll(objectMapper.convertValue(contextNode, MAP_TYPE));
+            }
+            JsonNode principalId = policy.path("principalId");
+            if (principalId.isTextual() && !principalId.asText().isEmpty()) {
+                context.put("principalId", principalId.asText());
             }
 
-            return AuthorizerResult.allow(context);
+            return AuthorizerResult.allow(context.isEmpty() ? null : context);
         } catch (Exception e) {
             LOG.warnv("Failed to parse authorizer policy for API {0}: {1}", apiId, e.getMessage());
             return AuthorizerResult.error();
