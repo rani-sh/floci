@@ -702,6 +702,9 @@ public class ApiGatewayV2JsonHandler {
         if (i.getTemplateSelectionExpression() != null) {
             node.put("TemplateSelectionExpression", i.getTemplateSelectionExpression());
         }
+        if (i.getPassthroughBehavior() != null) {
+            node.put("PassthroughBehavior", i.getPassthroughBehavior());
+        }
         if (i.getIntegrationMethod() != null) {
             node.put("IntegrationMethod", i.getIntegrationMethod());
         }

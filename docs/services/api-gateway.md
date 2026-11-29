@@ -900,6 +900,16 @@ The JSON 1.1 compatibility endpoint exposes the same field as `Description`.
 Non-null descriptions must be strings. Other JSON types return `400 BadRequestException`
 before the integration is created or changed.
 
+### Integration passthrough behavior
+
+A WebSocket API integration keeps its `passthroughBehavior` through `CreateIntegration`,
+`UpdateIntegration`, `GetIntegration` and `GetIntegrations`, on both the REST JSON API and the
+JSON 1.1 compatibility endpoint, which names it `PassthroughBehavior`. An update that leaves it
+out keeps the stored value. The setting is not applied to messages: `NEVER` does not reject a
+message that no request template matches. An HTTP API integration ignores it, as AWS supports
+it only for WebSocket APIs. CloudFormation accepts `PassthroughBehavior` on
+`AWS::ApiGatewayV2::Integration` and ignores it.
+
 ### HTTP and WebSocket integration credentials
 
 V2 management APIs retain `credentialsArn` for integrations and
