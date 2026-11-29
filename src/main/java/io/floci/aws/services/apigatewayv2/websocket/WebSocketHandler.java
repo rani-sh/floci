@@ -7,6 +7,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
+import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -54,6 +56,7 @@ public class WebSocketHandler {
     private static final Logger LOG = Logger.getLogger(WebSocketHandler.class);
 
     private final ApiGatewayV2Service apiGatewayV2Service;
+    private final ApiGatewayService apiGatewayService;
     private final WebSocketConnectionManager connectionManager;
     private final RouteSelectionEvaluator routeSelectionEvaluator;
     private final WebSocketProxyEventBuilder proxyEventBuilder;
@@ -66,6 +69,7 @@ public class WebSocketHandler {
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            ApiGatewayService apiGatewayService,
                             WebSocketConnectionManager connectionManager,
                             RouteSelectionEvaluator routeSelectionEvaluator,
                             WebSocketProxyEventBuilder proxyEventBuilder,
@@ -76,6 +80,7 @@ public class WebSocketHandler {
                             ObjectMapper objectMapper,
                             Vertx vertx) {
         this.apiGatewayV2Service = apiGatewayV2Service;
+        this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
         this.routeSelectionEvaluator = routeSelectionEvaluator;
         this.proxyEventBuilder = proxyEventBuilder;
@@ -98,7 +103,42 @@ public class WebSocketHandler {
         // The connect URL is a single stage segment; a host+Upgrade check inside the handler
         // keeps this route transparent to every other request (issue #1871).
         router.route("/:stage").handler(this::handleSubdomainWebSocketUpgrade);
-        LOG.debug("Registered WebSocket handler on /ws/* and execute-api subdomain hosts");
+        // Custom domain form: ws://{domain}:4566/{apiMappingKey}, for a domain mapped to a WebSocket API stage.
+        router.route().handler(this::handleCustomDomainWebSocketUpgrade);
+        LOG.debug("Registered WebSocket handler on /ws/*, execute-api subdomain hosts and custom domains");
+    }
+
+    /**
+     * Handle a WebSocket upgrade addressed to an API Gateway custom domain,
+     * {@code ws://{domain}:4566/{apiMappingKey}}, as AWS serves {@code wss://{domain}/{apiMappingKey}}: the
+     * domain's API mapping for the path names the WebSocket API and stage. The domain is matched by its name or
+     * its regional hostname, as {@link io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter} matches it.
+     * Any request that is not a WebSocket upgrade to a path mapped to a WebSocket API passes through untouched, so
+     * that filter routes it as before.
+     */
+    private void handleCustomDomainWebSocketUpgrade(RoutingContext ctx) {
+        String upgrade = ctx.request().getHeader("Upgrade");
+        String host = resolveRequestHost(ctx);
+        if (upgrade == null || !"websocket".equalsIgnoreCase(upgrade) || host == null) {
+            ctx.next();
+            return;
+        }
+        ApiGatewayService.CustomDomainRoute domain;
+        BasePathMapping mapping;
+        try {
+            domain = apiGatewayService.findDomainByHost(host);
+            mapping = domain != null ? apiGatewayService.resolveBasePathMapping(domain, ctx.request().path()) : null;
+        } catch (AwsException e) {
+            LOG.debugv("Could not resolve custom domain {0} for a WebSocket upgrade: {1}", host, e.getMessage());
+            ctx.next();
+            return;
+        }
+        if (mapping == null || !"WEBSOCKET".equals(mapping.getApiType())
+                || mapping.getStage() == null || mapping.getStage().isEmpty()) {
+            ctx.next();
+            return;
+        }
+        processUpgrade(ctx, mapping.getRestApiId(), mapping.getStage(), domain.region());
     }
 
     /**
