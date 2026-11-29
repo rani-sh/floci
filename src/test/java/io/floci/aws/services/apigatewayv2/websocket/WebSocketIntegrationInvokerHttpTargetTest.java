@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -44,6 +45,8 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         invoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
+                mock(WebSocketIntegrationRoleChecker.class),
+                mock(RegionResolver.class),
                 new ObjectMapper(),
                 mock(VtlTemplateEngine.class));
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -112,6 +115,8 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         WebSocketIntegrationInvoker pinnedInvoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
+                mock(WebSocketIntegrationRoleChecker.class),
+                mock(RegionResolver.class),
                 new ObjectMapper(),
                 mock(VtlTemplateEngine.class),
                 host -> {

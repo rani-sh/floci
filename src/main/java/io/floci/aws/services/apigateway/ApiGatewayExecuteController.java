@@ -82,7 +82,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -2050,19 +2049,7 @@ public class ApiGatewayExecuteController {
                         .entity(lambdaResponseBody)
                         .type(MediaType.APPLICATION_JSON).build();
             } else if (target.action() == null) {
-                MultivaluedMap<String, String> formParams = parseFormUrlEncoded(transformedBody);
-
-                if ("sqs".equals(target.service()) && target.path() != null) {
-                    formParams.computeIfAbsent("QueueUrl", (_) -> {
-                        String resourcePath = target.path();
-                        int indexOfLastSlash = resourcePath.lastIndexOf('/');
-                        String queueName = indexOfLastSlash >= 0 && indexOfLastSlash < resourcePath.length() - 1
-                                ? resourcePath.substring(indexOfLastSlash + 1) : resourcePath;
-
-                        return Collections.singletonList(queueName);
-                    });
-                }
-
+                MultivaluedMap<String, String> formParams = AwsServiceRouter.queryRequest(target, transformedBody);
                 serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, region);
             } else {
                 JsonNode requestJson = objectMapper.readTree(transformedBody);
@@ -2085,18 +2072,8 @@ public class ApiGatewayExecuteController {
         if (serviceResponse != null) {
             serviceStatus = serviceResponse.getStatus();
             backendStatusMatchString = Integer.toString(serviceStatus);
-            Object entity = serviceResponse.getEntity();
-            if (entity instanceof JsonNode jsonNode) {
-                try {
-                    responseBodyStr = objectMapper.writeValueAsString(jsonNode);
-                } catch (Exception e) {
-                    responseBodyStr = entity.toString();
-                }
-            } else if (entity != null) {
-                responseBodyStr = entity.toString();
-            } else {
-                responseBodyStr = "{}";
-            }
+            String responseText = AwsServiceRouter.responseText(serviceResponse, objectMapper);
+            responseBodyStr = responseText != null ? responseText : "{}";
 
             // Check if service returned an error status
             if (serviceStatus >= 400) {
@@ -4605,27 +4582,6 @@ public class ApiGatewayExecuteController {
         } else {
             node.put(field, value);
         }
-    }
-
-    /**
-     * Parses an {@code application/x-www-form-urlencoded} body into a {@link MultivaluedMap},
-     * matching the form parameters an AWS query-protocol handler expects. Both keys and values
-     * are URL-decoded. Parameters without a value (e.g. a bare {@code "Key"}) map to an empty string.
-     */
-    private MultivaluedMap<String, String> parseFormUrlEncoded(String body) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        if (body == null || body.isEmpty()) {
-            return params;
-        }
-        for (String pair : body.split("&")) {
-            if (pair.isEmpty()) continue;
-            int eq = pair.indexOf('=');
-            String key = eq >= 0 ? pair.substring(0, eq) : pair;
-            String value = eq >= 0 ? pair.substring(eq + 1) : "";
-            params.add(URLDecoder.decode(key, StandardCharsets.UTF_8),
-                    URLDecoder.decode(value, StandardCharsets.UTF_8));
-        }
-        return params;
     }
 
     // ──────────────────────────── Path matching ────────────────────────────

@@ -3,6 +3,8 @@ package io.floci.aws.services.apigatewayv2.websocket;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.Map;
+
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ConnectionInfo {
@@ -14,6 +16,7 @@ public class ConnectionInfo {
     private long lastActiveAt;
     private String sourceIp;
     private String userAgent;
+    private Map<String, Object> authorizer;
 
     public ConnectionInfo() {}
 
@@ -52,4 +55,11 @@ public class ConnectionInfo {
 
     public String getUserAgent() { return userAgent; }
     public void setUserAgent(String userAgent) { this.userAgent = userAgent; }
+
+    /**
+     * What the {@code $connect} authorizer returned, its {@code principalId} and context, which AWS keeps for the
+     * connection and gives every later message as {@code $context.authorizer}. Null without an authorizer.
+     */
+    public Map<String, Object> getAuthorizer() { return authorizer; }
+    public void setAuthorizer(Map<String, Object> authorizer) { this.authorizer = authorizer; }
 }
