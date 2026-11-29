@@ -3598,6 +3598,30 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public record CustomDomainRoute(String accountId, String region, String domainName) {}
 
     /**
+     * The custom domain a request's {@code Host} names, by its regional hostname
+     * ({@code {domain}.regional.local}) or by its own name, a port ignored.
+     *
+     * @return the domain's routing scope if found, or null if no domain matches
+     */
+    public CustomDomainRoute findDomainByHost(String host) {
+        String hostname = stripPort(host);
+        CustomDomainRoute domain = hostname.endsWith(".regional.local")
+                ? findDomainByRegionalHostname(hostname) : null;
+        return domain != null ? domain : findDomainByName(hostname);
+    }
+
+    private static String stripPort(String host) {
+        int colonIndex = host.lastIndexOf(':');
+        if (colonIndex > 0) {
+            String maybePort = host.substring(colonIndex + 1);
+            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
+                return host.substring(0, colonIndex);
+            }
+        }
+        return host;
+    }
+
+    /**
      * Resolves a custom domain by its regionalDomainName (e.g., "my-domain.regional.local").
      * Derives the domain name from the regionalDomainName and performs a key-based lookup.
      *
