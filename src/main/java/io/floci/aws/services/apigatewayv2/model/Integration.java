@@ -20,6 +20,7 @@ public class Integration {
     private Map<String, String> requestTemplates;
     private Map<String, String> responseTemplates;
     private String templateSelectionExpression;
+    private String passthroughBehavior; // WHEN_NO_MATCH, NEVER, WHEN_NO_TEMPLATES
     private Map<String, String> requestParameters;
     private Map<String, Map<String, String>> responseParameters;
     private String connectionId;
@@ -62,6 +63,7 @@ public class Integration {
         this.requestTemplates = src.requestTemplates;
         this.responseTemplates = src.responseTemplates;
         this.templateSelectionExpression = src.templateSelectionExpression;
+        this.passthroughBehavior = src.passthroughBehavior;
         this.requestParameters = src.requestParameters;
         this.responseParameters = src.responseParameters;
         this.connectionId = src.connectionId;
@@ -103,6 +105,9 @@ public class Integration {
 
     public String getTemplateSelectionExpression() { return templateSelectionExpression; }
     public void setTemplateSelectionExpression(String templateSelectionExpression) { this.templateSelectionExpression = templateSelectionExpression; }
+
+    public String getPassthroughBehavior() { return passthroughBehavior; }
+    public void setPassthroughBehavior(String passthroughBehavior) { this.passthroughBehavior = passthroughBehavior; }
 
     public Map<String, String> getRequestParameters() { return requestParameters; }
     public void setRequestParameters(Map<String, String> requestParameters) { this.requestParameters = requestParameters; }
