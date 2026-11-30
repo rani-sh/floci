@@ -197,10 +197,12 @@ public class VtlTemplateEngine {
     // ────────── Context variable classes ──────────
 
     /**
-     * Request context for VTL evaluation. {@code gatewayResponseContext} is only set while a
-     * gateway response template renders: its entries are merged into {@code $context}, which is
-     * how {@code $context.error} ({@code message}, {@code messageString}, {@code responseType},
-     * {@code validationErrorString}), {@code $context.path} and the other request fields reach it.
+     * Request context for VTL evaluation. The entries of {@code gatewayResponseContext}, when set,
+     * are merged into {@code $context}: that is how a gateway response template gets
+     * {@code $context.error} ({@code message}, {@code messageString}, {@code responseType},
+     * {@code validationErrorString}), {@code $context.path} and the other request fields, a REST
+     * mapping template its request's fields, and a WebSocket template variables such as
+     * {@code $context.connectionId}.
      */
     public record VtlContext(
             String body,

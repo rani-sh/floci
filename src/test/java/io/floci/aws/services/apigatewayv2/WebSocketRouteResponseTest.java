@@ -111,7 +111,7 @@ class WebSocketRouteResponseTest {
                 .statusCode(201)
                 .extract().path("routeId");
 
-        // Route WITHOUT routeResponseSelectionExpression (response should NOT be sent back)
+        // Route WITHOUT routeResponseSelectionExpression or a route response (response should NOT be sent back)
         routeWithoutResponseId = given()
                 .contentType(ContentType.JSON)
                 .body("""
@@ -121,6 +121,26 @@ class WebSocketRouteResponseTest {
                 .then()
                 .statusCode(201)
                 .extract().path("routeId");
+
+        // Route WITHOUT routeResponseSelectionExpression but WITH a $default route response, as Terraform creates
+        // it (response should be sent back)
+        String routeWithRouteResponseId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"routeResponseOnly","target":"integrations/%s"}
+                        """.formatted(integrationId))
+                .when().post("/v2/apis/" + wsApiId + "/routes")
+                .then()
+                .statusCode(201)
+                .extract().path("routeId");
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeResponseKey":"$default"}
+                        """)
+                .when().post("/v2/apis/" + wsApiId + "/routes/" + routeWithRouteResponseId + "/routeresponses")
+                .then()
+                .statusCode(201);
     }
 
     // ──────────────────────────── Test 1: Response returned when routeResponseSelectionExpression set ────────────────────────────
@@ -150,7 +170,7 @@ class WebSocketRouteResponseTest {
     @Test
     @Order(20)
     void noResponseWhenRouteResponseExpressionNull() throws Exception {
-        // When a route has null routeResponseSelectionExpression,
+        // When a route has null routeResponseSelectionExpression and no route response,
         // no response is sent back to the client
         WebSocketTestSupport.MessageCapture capture = new WebSocketTestSupport.MessageCapture();
         WebSocket ws = connectWebSocketWithListener(wsApiId, "test", capture);
@@ -163,6 +183,22 @@ class WebSocketRouteResponseTest {
         assertThrows(TimeoutException.class, () -> {
             capture.getResponse(3, TimeUnit.SECONDS);
         }, "Should NOT receive a response when routeResponseSelectionExpression is null");
+
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        Thread.sleep(500);
+    }
+
+    @Test
+    @Order(25)
+    void responseReturnedWhenRouteHasARouteResponseButNoExpression() throws Exception {
+        WebSocketTestSupport.MessageCapture capture = new WebSocketTestSupport.MessageCapture();
+        WebSocket ws = connectWebSocketWithListener(wsApiId, "test", capture);
+        assertNotNull(ws);
+
+        ws.sendText("{\"action\":\"routeResponseOnly\",\"data\":\"hello\"}", true).join();
+
+        assertEquals("extracted-body", capture.getResponse(15, TimeUnit.SECONDS),
+                "A route with a $default route response should answer even without a selection expression");
 
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
         Thread.sleep(500);
