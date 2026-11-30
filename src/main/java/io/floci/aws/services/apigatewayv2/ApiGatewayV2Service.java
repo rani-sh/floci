@@ -807,6 +807,10 @@ public class ApiGatewayV2Service {
         integration.setPayloadFormatVersion(payloadFormatVersion);
         integration.setIntegrationMethod((String) request.get("integrationMethod"));
         integration.setTemplateSelectionExpression((String) request.get("templateSelectionExpression"));
+        // PassthroughBehavior is a WebSocket API setting; an HTTP API's integration does not keep it.
+        if ("WEBSOCKET".equals(api.getProtocolType())) {
+            integration.setPassthroughBehavior((String) request.get("passthroughBehavior"));
+        }
 
         if (request.get("timeoutInMillis") != null) {
             integration.setTimeoutInMillis(((Number) request.get("timeoutInMillis")).intValue());
@@ -876,7 +880,8 @@ public class ApiGatewayV2Service {
                     ? defaultPayloadFormatVersion((String) request.get("integrationSubtype"))
                     : integration.getPayloadFormatVersion();
         }
-        validateIntegrationSubtype(getApi(region, apiId).getProtocolType(),
+        String protocolType = getApi(region, apiId).getProtocolType();
+        validateIntegrationSubtype(protocolType,
                 updatedValue(request, "integrationType", integration.getIntegrationType()),
                 updatedValue(request, "integrationSubtype", integration.getIntegrationSubtype()),
                 payloadFormatVersion, requestParameters);
@@ -906,6 +911,9 @@ public class ApiGatewayV2Service {
         }
         if (request.containsKey("templateSelectionExpression") && request.get("templateSelectionExpression") != null) {
             integration.setTemplateSelectionExpression((String) request.get("templateSelectionExpression"));
+        }
+        if ("WEBSOCKET".equals(protocolType) && request.get("passthroughBehavior") != null) {
+            integration.setPassthroughBehavior((String) request.get("passthroughBehavior"));
         }
         if (request.containsKey("timeoutInMillis") && request.get("timeoutInMillis") != null) {
             integration.setTimeoutInMillis(((Number) request.get("timeoutInMillis")).intValue());
