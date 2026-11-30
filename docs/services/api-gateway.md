@@ -1309,7 +1309,8 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
   is not checked. A failed call is logged as a `WARN` naming the route and the connection.
 - **Deviations**: an `AWS` (Lambda) or `HTTP` integration with no request template still receives the MESSAGE
   proxy event rather than the message itself, and templates on `$connect` and `$disconnect` read the proxy event.
-  `passthroughBehavior` is not stored, so `NEVER` does not reject a message no template matches.
+  `passthroughBehavior` is stored and returned, but not applied: `NEVER` does not reject a message no template
+  matches (see [Integration passthrough behavior](#integration-passthrough-behavior)).
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
 - **Max connection duration**: 2 hours (matching AWS). Connections are closed automatically.
 - **Payload size limit**: 128 KB per frame (matching AWS). Oversized messages receive an error frame.
