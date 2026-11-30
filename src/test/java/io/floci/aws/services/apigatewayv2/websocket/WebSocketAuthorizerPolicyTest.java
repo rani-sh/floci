@@ -98,7 +98,7 @@ class WebSocketAuthorizerPolicyTest {
         assertEquals(expectedStatus, result.statusCode());
         assertEquals(expectedStatus == 200, result.allowed());
         if (result.allowed()) {
-            assertEquals(Map.of("tenant", 7), result.context());
+            assertEquals(Map.of("tenant", 7, "principalId", "user"), result.context());
         } else {
             assertNull(result.context());
         }

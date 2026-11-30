@@ -2,12 +2,16 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.apigatewayv2.proxy.ContextValueResolver;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
@@ -16,12 +20,16 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -31,13 +39,18 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Resolves and invokes integration targets for WebSocket routes.
- * Supports AWS_PROXY (Lambda), AWS (Lambda with VTL templates), HTTP_PROXY, HTTP (with VTL templates), and MOCK integration types.
+ * Supports AWS_PROXY (Lambda), AWS (Lambda, or an AWS service action such as {@code sns:action/Publish}, with VTL
+ * templates), HTTP_PROXY, HTTP (with VTL templates), and MOCK integration types.
  */
 @ApplicationScoped
 public class WebSocketIntegrationInvoker {
@@ -50,42 +63,58 @@ public class WebSocketIntegrationInvoker {
     private static final Pattern STAGE_VAR_PATTERN =
             Pattern.compile("\\$\\{stageVariables\\.([^}]+)}");
     private static final String APPLICATION_JSON = "application/json";
+    private static final String FORM_URLENCODED = "application/x-www-form-urlencoded";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String HTTP_SCHEME = "http";
     private static final Duration BACKEND_TIMEOUT = Duration.ofSeconds(10);
+    /** Headers {@link HttpClient} refuses to have set; it writes them itself. */
+    private static final Set<String> CLIENT_OWNED_HEADERS =
+            Set.of("connection", "content-length", "expect", "host", "upgrade");
 
     private final LambdaService lambdaService;
     private final AwsServiceRouter serviceRouter;
+    private final WebSocketIntegrationRoleChecker roleChecker;
+    private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final ContextValueResolver valueResolver;
     private final VtlTemplateEngine vtlEngine;
     private final HttpClient httpClient;
     private final AddressResolver addressResolver;
 
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
+                                       WebSocketIntegrationRoleChecker roleChecker, RegionResolver regionResolver,
                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                        EmulatorConfig config) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null));
-    }
-
-    public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName);
+        this(lambdaService, serviceRouter, roleChecker, regionResolver, objectMapper, vtlEngine,
+                InetAddress::getAllByName, ContainerCaBundle.sslContext(config).orElse(null));
     }
 
     WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
+                                WebSocketIntegrationRoleChecker roleChecker, RegionResolver regionResolver,
+                                ObjectMapper objectMapper, VtlTemplateEngine vtlEngine) {
+        this(lambdaService, serviceRouter, roleChecker, regionResolver, objectMapper, vtlEngine,
+                InetAddress::getAllByName);
+    }
+
+    WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
+                                WebSocketIntegrationRoleChecker roleChecker, RegionResolver regionResolver,
                                 ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                 AddressResolver addressResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, null);
+        this(lambdaService, serviceRouter, roleChecker, regionResolver, objectMapper, vtlEngine,
+                addressResolver, null);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
+                                        WebSocketIntegrationRoleChecker roleChecker, RegionResolver regionResolver,
                                         ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
                                         AddressResolver addressResolver, SSLContext sslContext) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
+        this.roleChecker = roleChecker;
+        this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+        this.valueResolver = new ContextValueResolver(objectMapper);
         this.vtlEngine = vtlEngine;
         this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
@@ -128,7 +157,8 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Invoke the integration for a route.
+     * Invoke the integration for a route, without a request context: an {@code AWS} or {@code HTTP} integration's
+     * templates read the proxy event as {@code $input}.
      *
      * @param region            the AWS region
      * @param integration       the Integration model
@@ -142,6 +172,20 @@ public class WebSocketIntegrationInvoker {
                                     Map<String, String> stageVariables,
                                     Map<String, String> requestTemplates,
                                     Map<String, String> responseTemplates) {
+        return invoke(region, integration, eventJson, stageVariables, requestTemplates, responseTemplates, null);
+    }
+
+    /**
+     * Invoke the integration for a route. An {@code AWS} or {@code HTTP} integration's templates and request
+     * parameters read the request: its message as {@code $input} and its {@code $context} variables.
+     *
+     * @param requestContext the request the route serves, or null to template over the proxy event
+     */
+    public IntegrationResult invoke(String region, Integration integration, String eventJson,
+                                    Map<String, String> stageVariables,
+                                    Map<String, String> requestTemplates,
+                                    Map<String, String> responseTemplates,
+                                    WebSocketRequestContext requestContext) {
         String integrationType = integration.getIntegrationType();
         if (integrationType == null) {
             integrationType = "AWS_PROXY";
@@ -149,9 +193,11 @@ public class WebSocketIntegrationInvoker {
 
         return switch (integrationType) {
             case "AWS_PROXY" -> invokeAwsProxy(region, integration, eventJson, stageVariables);
-            case "AWS" -> invokeAws(region, integration, eventJson, stageVariables, requestTemplates, responseTemplates);
+            case "AWS" -> invokeAws(region, integration, eventJson, stageVariables, requestTemplates, responseTemplates,
+                    requestContext);
             case "HTTP_PROXY" -> invokeHttpProxy(integration, eventJson, stageVariables);
-            case "HTTP" -> invokeHttp(integration, eventJson, stageVariables, requestTemplates, responseTemplates);
+            case "HTTP" -> invokeHttp(integration, eventJson, stageVariables, requestTemplates, responseTemplates,
+                    requestContext);
             case "MOCK" -> invokeMock(integration, stageVariables, requestTemplates, responseTemplates);
             default -> {
                 LOG.warnv("Unsupported integration type: {0}", integrationType);
@@ -215,22 +261,19 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Invoke a Lambda function via AWS integration with VTL template transformation.
+     * Invoke an AWS integration with VTL template transformation: a Lambda function, named by its ARN or by an
+     * {@code arn:aws:apigateway:{region}:lambda:path/...} URI, or any other service action an
+     * {@code arn:aws:apigateway:{region}:{service}:action/{Action}} or {@code path/...} URI names.
      * Applies requestTemplates before invocation and responseTemplates after.
      * Uses templates from the method parameters first, falling back to the integration model's templates.
      */
     private IntegrationResult invokeAws(String region, Integration integration, String eventJson,
                                         Map<String, String> stageVariables,
                                         Map<String, String> requestTemplates,
-                                        Map<String, String> responseTemplates) {
+                                        Map<String, String> responseTemplates,
+                                        WebSocketRequestContext requestContext) {
         String uri = integration.getIntegrationUri();
         uri = substituteStageVariables(uri, stageVariables);
-
-        String functionName = extractFunctionName(uri);
-        if (functionName == null || functionName.isEmpty()) {
-            LOG.warnv("Could not extract function name from integration URI: {0}", uri);
-            return new IntegrationResult(500, null, "Invalid integration URI");
-        }
 
         // Use passed templates, falling back to integration model's templates
         Map<String, String> effectiveRequestTemplates = (requestTemplates != null && !requestTemplates.isEmpty())
@@ -240,9 +283,21 @@ public class WebSocketIntegrationInvoker {
                 ? responseTemplates
                 : integration.getResponseTemplates();
 
+        AwsServiceRouter.IntegrationTarget serviceTarget = serviceRouter.parseIntegrationUri(uri);
+        if (serviceTarget != null && !"lambda".equals(serviceTarget.service())) {
+            return invokeAwsService(region, integration, serviceTarget, eventJson, stageVariables,
+                    effectiveRequestTemplates, effectiveResponseTemplates, requestContext);
+        }
+
+        String functionName = extractFunctionName(uri);
+        if (functionName == null || functionName.isEmpty()) {
+            LOG.warnv("Could not extract function name from integration URI: {0}", uri);
+            return new IntegrationResult(500, null, "Invalid integration URI");
+        }
+
         // Apply request template transformation
         String transformedPayload = applyRequestTemplate(eventJson, effectiveRequestTemplates,
-                integration.getTemplateSelectionExpression(), stageVariables);
+                integration.getTemplateSelectionExpression(), stageVariables, requestContext);
 
         LOG.debugv("Invoking Lambda function {0} for AWS integration", functionName);
 
@@ -261,10 +316,92 @@ public class WebSocketIntegrationInvoker {
         // Apply response template transformation
         if (body != null) {
             body = applyResponseTemplate(body, effectiveResponseTemplates,
-                    integration.getTemplateSelectionExpression(), stageVariables, statusCode);
+                    integration.getTemplateSelectionExpression(), stageVariables, statusCode, requestContext);
         }
 
         return new IntegrationResult(statusCode, body, functionError);
+    }
+
+    /**
+     * Calls the AWS service action an {@code AWS} integration names, the way a REST API's AWS integration does:
+     * the request template renders the service request, and the Content-Type its request parameters map
+     * ({@code integration.request.header.Content-Type}) tells a query-protocol form body from a JSON one. A
+     * {@code path/...} URI carries no action, so its body is always the query protocol. With IAM enforcement on,
+     * the integration's {@code credentialsArn} has to trust API Gateway and be allowed the action.
+     *
+     * @return the service's status and response; a failure carries its error code and message as
+     *         {@link IntegrationResult#functionError()}
+     */
+    private IntegrationResult invokeAwsService(String region, Integration integration,
+                                               AwsServiceRouter.IntegrationTarget target, String eventJson,
+                                               Map<String, String> stageVariables,
+                                               Map<String, String> requestTemplates,
+                                               Map<String, String> responseTemplates,
+                                               WebSocketRequestContext requestContext) {
+        WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
+                integration.getRequestParameters(), requestContext, stageVariables, valueResolver);
+        String passthrough = requestContext != null ? requestContext.body() : eventJson;
+        String body = applyRequestTemplate(passthrough, requestTemplates,
+                integration.getTemplateSelectionExpression(), stageVariables, requestContext);
+        String serviceRegion = target.region() != null && !target.region().isBlank() ? target.region() : region;
+        String contentType = mapped.headers().getOrDefault(CONTENT_TYPE_HEADER, APPLICATION_JSON);
+        boolean query = target.action() == null || contentType.toLowerCase(Locale.ROOT).startsWith(FORM_URLENCODED);
+
+        LOG.debugv("Calling {0} for an AWS integration in {1}", target.service(), serviceRegion);
+        Response response;
+        try {
+            MultivaluedMap<String, String> params = query ? queryParameters(target, body, mapped.querystring()) : null;
+            JsonNode json = query ? null
+                    : body == null || body.isBlank() ? objectMapper.createObjectNode() : objectMapper.readTree(body);
+            String action = query ? params.getFirst("Action") : target.action();
+            String roleArn = integration.getCredentialsArn();
+            if (roleArn != null && !roleArn.isBlank() && action != null) {
+                Optional<String> refusal = roleChecker.refusal(roleArn, region, serviceRegion, target.service(),
+                        action, query ? requestMembers(params) : json, requestContext);
+                if (refusal.isPresent()) {
+                    return new IntegrationResult(403, null, "AccessDenied: " + refusal.get());
+                }
+            }
+            response = query
+                    ? serviceRouter.invokeQuery(target.service(), params, serviceRegion)
+                    : serviceRouter.invoke(target.service(), action, json, serviceRegion);
+        } catch (AwsException e) {
+            return new IntegrationResult(e.getHttpStatus(), null, e.getErrorCode() + ": " + e.getMessage());
+        } catch (Exception e) {
+            return new IntegrationResult(500, null, "InternalError: " + e.getMessage());
+        }
+
+        int statusCode = response.getStatus();
+        String responseBody = AwsServiceRouter.responseText(response, objectMapper);
+        String error = statusCode >= 400 ? "HTTP " + statusCode + ": " + responseBody : null;
+        if (responseBody != null) {
+            responseBody = applyResponseTemplate(responseBody, responseTemplates,
+                    integration.getTemplateSelectionExpression(), stageVariables, statusCode, requestContext);
+        }
+        return new IntegrationResult(statusCode, responseBody, error);
+    }
+
+    /** The form request: the rendered body's parameters, and the mapped query string's where the body has none. */
+    private static MultivaluedMap<String, String> queryParameters(AwsServiceRouter.IntegrationTarget target,
+                                                                  String body, Map<String, String> querystring) {
+        MultivaluedMap<String, String> params = AwsServiceRouter.queryRequest(target, body);
+        querystring.forEach((name, value) -> {
+            if (!params.containsKey(name)) {
+                params.add(name, value);
+            }
+        });
+        return params;
+    }
+
+    /** A query-protocol request's parameters as the members a JSON request of the same operation has. */
+    private ObjectNode requestMembers(MultivaluedMap<String, String> params) {
+        ObjectNode members = objectMapper.createObjectNode();
+        params.forEach((name, values) -> {
+            if (values != null && !values.isEmpty()) {
+                members.put(name, values.getFirst());
+            }
+        });
+        return members;
     }
 
     /**
@@ -286,10 +423,10 @@ public class WebSocketIntegrationInvoker {
 
         try {
             URI target = URI.create(uri);
-            HttpBackendResponse response = postToHttpEndpoint(target, eventJson);
+            HttpBackendResponse response = postToHttpEndpoint(target, eventJson, Map.of());
             return new IntegrationResult(response.statusCode(), response.body(), null);
         } catch (Exception e) {
-            LOG.warnv("HTTP_PROXY integration call failed: {0}", e.getMessage());
+            LOG.debugv("HTTP_PROXY integration call failed: {0}", e.getMessage());
             return new IntegrationResult(500, null, "HTTP_PROXY integration error: " + e.getMessage());
         }
     }
@@ -303,7 +440,8 @@ public class WebSocketIntegrationInvoker {
     private IntegrationResult invokeHttp(Integration integration, String eventJson,
                                          Map<String, String> stageVariables,
                                          Map<String, String> requestTemplates,
-                                         Map<String, String> responseTemplates) {
+                                         Map<String, String> responseTemplates,
+                                         WebSocketRequestContext requestContext) {
         String uri = integration.getIntegrationUri();
         uri = substituteStageVariables(uri, stageVariables);
 
@@ -320,45 +458,76 @@ public class WebSocketIntegrationInvoker {
                 ? responseTemplates
                 : integration.getResponseTemplates();
 
+        WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
+                integration.getRequestParameters(), requestContext, stageVariables, valueResolver);
+
         // Apply request template transformation (Requirement 3.1)
         String transformedPayload = applyRequestTemplate(eventJson, effectiveRequestTemplates,
-                integration.getTemplateSelectionExpression(), stageVariables);
+                integration.getTemplateSelectionExpression(), stageVariables, requestContext);
 
         LOG.debugv("Forwarding transformed event to HTTP endpoint: {0}", uri);
 
         try {
-            URI target = URI.create(uri);
-            HttpBackendResponse response = postToHttpEndpoint(target, transformedPayload);
+            URI target = withQuery(URI.create(uri), mapped.querystring());
+            HttpBackendResponse response = postToHttpEndpoint(target, transformedPayload, mapped.headers());
             int statusCode = response.statusCode();
             String body = response.body();
 
             // Apply response template transformation (Requirement 3.2)
             if (body != null) {
                 body = applyResponseTemplate(body, effectiveResponseTemplates,
-                        integration.getTemplateSelectionExpression(), stageVariables, statusCode);
+                        integration.getTemplateSelectionExpression(), stageVariables, statusCode, requestContext);
             }
 
             return new IntegrationResult(statusCode, body, null);
         } catch (Exception e) {
-            LOG.warnv("HTTP integration call failed: {0}", e.getMessage());
+            LOG.debugv("HTTP integration call failed: {0}", e.getMessage());
             return new IntegrationResult(500, null, "HTTP integration error: " + e.getMessage());
         }
     }
 
-    private HttpBackendResponse postToHttpEndpoint(URI target, String payload)
+    /**
+     * POSTs the payload as {@code application/json}, unless {@code mappedHeaders}, the integration's
+     * {@code integration.request.header.*} mappings, set another Content-Type.
+     */
+    private HttpBackendResponse postToHttpEndpoint(URI target, String payload, Map<String, String> mappedHeaders)
             throws IOException, InterruptedException {
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        headers.put(CONTENT_TYPE_HEADER, APPLICATION_JSON);
+        headers.putAll(mappedHeaders);
         if (HTTP_SCHEME.equalsIgnoreCase(target.getScheme())) {
-            return postToPinnedHttpEndpoint(target, payload);
+            return postToPinnedHttpEndpoint(target, payload, headers);
         }
 
         resolveNonMetadataTarget(target.getHost());
-        HttpRequest request = HttpRequest.newBuilder()
+        HttpRequest.Builder request = HttpRequest.newBuilder()
                 .uri(target)
-                .header(CONTENT_TYPE_HEADER, APPLICATION_JSON)
-                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
-                .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8));
+        headers.forEach((name, value) -> {
+            if (!CLIENT_OWNED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                request.header(name, value);
+            }
+        });
+        HttpResponse<String> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
         return new HttpBackendResponse(response.statusCode(), response.body());
+    }
+
+    /** The URI with the integration's {@code integration.request.querystring.*} mappings appended to its query. */
+    private static URI withQuery(URI uri, Map<String, String> querystring) throws URISyntaxException {
+        if (querystring.isEmpty()) {
+            return uri;
+        }
+        StringBuilder query = new StringBuilder(uri.getRawQuery() != null ? uri.getRawQuery() : "");
+        querystring.forEach((name, value) -> {
+            if (!query.isEmpty()) {
+                query.append('&');
+            }
+            query.append(URLEncoder.encode(name, StandardCharsets.UTF_8)).append('=')
+                    .append(URLEncoder.encode(value, StandardCharsets.UTF_8));
+        });
+        return new URI(uri.getScheme() + "://" + uri.getRawAuthority()
+                + (uri.getRawPath() != null ? uri.getRawPath() : "") + "?" + query
+                + (uri.getRawFragment() != null ? "#" + uri.getRawFragment() : ""));
     }
 
     private InetAddress[] resolveNonMetadataTarget(String host) throws IOException {
@@ -373,11 +542,13 @@ public class WebSocketIntegrationInvoker {
      * the name a second time. The shared {@link PinnedHttpClient} owns the request writing and the
      * bounded response parsing, so HTTP_PROXY and the WebSocket integrations keep the same limits.
      */
-    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, String payload) throws IOException {
+    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, String payload, Map<String, String> headers)
+            throws IOException {
         InetAddress[] targets = resolveNonMetadataTarget(target.getHost());
+        Map<String, List<String>> requestHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        headers.forEach((name, value) -> requestHeaders.put(name, List.of(value)));
         PinnedHttpClient.Response response = PinnedHttpClient.send(
-                targets[0], target, "POST", null,
-                Map.of(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON)),
+                targets[0], target, "POST", null, requestHeaders,
                 payload.getBytes(StandardCharsets.UTF_8), BACKEND_TIMEOUT);
         return new HttpBackendResponse(
                 response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
@@ -460,30 +631,47 @@ public class WebSocketIntegrationInvoker {
      * Uses templateSelectionExpression to select which template to apply.
      * Falls back to the first available template if no match is found.
      *
-     * @param eventJson                    the original event JSON
+     * @param passthrough                  the payload sent when no template applies
      * @param requestTemplates             the request templates map (keyed by content type or selection key)
      * @param templateSelectionExpression   expression to select which template to use
      * @param stageVariables               stage variables for VTL context
-     * @return the transformed payload, or the original eventJson if no template applies
+     * @param requestContext               the request whose message the template reads, or null to have it read
+     *                                     {@code passthrough}
+     * @return the transformed payload, or {@code passthrough} if no template applies
      */
-    private String applyRequestTemplate(String eventJson, Map<String, String> requestTemplates,
+    private String applyRequestTemplate(String passthrough, Map<String, String> requestTemplates,
                                         String templateSelectionExpression,
-                                        Map<String, String> stageVariables) {
+                                        Map<String, String> stageVariables,
+                                        WebSocketRequestContext requestContext) {
         if (requestTemplates == null || requestTemplates.isEmpty()) {
-            return eventJson;
+            return passthrough;
         }
 
         String template = selectTemplate(requestTemplates, templateSelectionExpression);
         if (template == null || template.isEmpty()) {
-            return eventJson;
+            return passthrough;
         }
 
-        VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
-                eventJson, Map.of(), Map.of(), Map.of(), "", "", "", "", "000000000000",
-                stageVariables != null ? stageVariables : Map.of(), null);
-
-        VtlTemplateEngine.EvaluateResult result = vtlEngine.evaluate(template, vtlCtx);
+        String input = requestContext != null ? requestContext.body() : passthrough;
+        VtlTemplateEngine.EvaluateResult result = vtlEngine.evaluate(template,
+                templateContext(input, stageVariables, requestContext));
         return result.body();
+    }
+
+    /**
+     * The VTL context a template renders in: {@code body} as {@code $input}, and with a request context its
+     * {@code $context} variables, {@code $context.authorizer} among them.
+     */
+    private VtlTemplateEngine.VtlContext templateContext(String body, Map<String, String> stageVariables,
+                                                         WebSocketRequestContext requestContext) {
+        Map<String, String> variables = stageVariables != null ? stageVariables : Map.of();
+        if (requestContext == null) {
+            return new VtlTemplateEngine.VtlContext(
+                    body, Map.of(), Map.of(), Map.of(), "", "", "", "", regionResolver.getAccountId(), variables, null);
+        }
+        return new VtlTemplateEngine.VtlContext(
+                body, Map.of(), Map.of(), Map.of(), requestContext.stage(), "", "", requestContext.requestId(),
+                regionResolver.getAccountId(), variables, requestContext.authorizer(), requestContext.variables());
     }
 
     /**
@@ -496,11 +684,13 @@ public class WebSocketIntegrationInvoker {
      * @param templateSelectionExpression   expression to select which template to use
      * @param stageVariables               stage variables for VTL context
      * @param statusCode                   the response status code
+     * @param requestContext               the request the response answers, or null
      * @return the transformed response body, or the original if no template applies
      */
     private String applyResponseTemplate(String responseBody, Map<String, String> responseTemplates,
                                          String templateSelectionExpression,
-                                         Map<String, String> stageVariables, int statusCode) {
+                                         Map<String, String> stageVariables, int statusCode,
+                                         WebSocketRequestContext requestContext) {
         if (responseTemplates == null || responseTemplates.isEmpty()) {
             return responseBody;
         }
@@ -518,11 +708,8 @@ public class WebSocketIntegrationInvoker {
             return responseBody;
         }
 
-        VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
-                responseBody, Map.of(), Map.of(), Map.of(), "", "", "", "", "000000000000",
-                stageVariables != null ? stageVariables : Map.of(), null);
-
-        VtlTemplateEngine.EvaluateResult result = vtlEngine.evaluate(template, vtlCtx);
+        VtlTemplateEngine.EvaluateResult result = vtlEngine.evaluate(template,
+                templateContext(responseBody, stageVariables, requestContext));
         return result.body();
     }
 
