@@ -5079,7 +5079,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 String location = switch (param.getIn()) {
                     case "query" -> "method.request.querystring." + param.getName();
                     case "header" -> "method.request.header." + param.getName();
-                    case "path" -> "method.request.path." + param.getName();
+                    case "path" -> "method.request.path." + pathParameterName(param.getName());
                     default -> null;
                 };
                 if (location != null) {
@@ -5139,6 +5139,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 putMethodResponse(region, apiId, resourceId, httpMethod, status, Map.of("responseParameters", headers));
             });
         }
+    }
+
+    /**
+     * The name a path parameter is stored under. A greedy path variable {@code {proxy+}} is filled
+     * as {@code proxy}, so a definition that declares it by its template spelling, {@code proxy+},
+     * names {@code method.request.path.proxy}. AWS imports that spelling, and its own examples and
+     * exports declare the parameter as {@code proxy}.
+     */
+    private static String pathParameterName(String declared) {
+        return declared != null && declared.length() > 1 && declared.endsWith("+")
+                ? declared.substring(0, declared.length() - 1) : declared;
     }
 
     private static final String PARAMETER_REF_PREFIX = "#/components/parameters/";
