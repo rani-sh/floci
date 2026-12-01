@@ -818,6 +818,40 @@ class SnsServiceTest {
     }
 
     @Test
+    void filterPolicy_messageBody_dottedKeyNamesANestedPath() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[\"seattle\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"boston\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":\"seattle\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store.city\":\"seattle\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyDescendsThroughAnArray() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[
+                    {"sku":"s-1","status":"PENDING"},
+                    {"sku":"s-2","status":"SHIPPED","quantity":2}]}}}
+                """), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[{"sku":"s-1","status":"PENDING"}]}}}
+                """), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[]}}}
+                """), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyExistsFalse() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[{\"exists\":false}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"region\":\"west\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"other\":1}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
+    }
+
+    @Test
     void filterPolicy_messageBody_numericRule() {
         Subscription sub = subscriptionWithPolicy(
                 "{\"price\":[{\"numeric\":[\">=\",100,\"<\",200]}]}", "MessageBody");

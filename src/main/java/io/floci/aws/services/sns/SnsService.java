@@ -1878,6 +1878,10 @@ public class SnsService implements Resettable, ResourceProvider {
      * Evaluates a filter policy object against a parsed JSON body. Each policy key must
      * match (AND); a key's value is either a rule array (terminal) or an object (nested
      * descent into the body at the same key).
+     *
+     * <p>AWS matches a body policy on dot-joined paths, so a key with a dot also names a nested
+     * path: {@code {"a.b": [...]}} is the rule {@code {"a": {"b": [...]}}}, descending through
+     * arrays on the way. A body that has the dotted key itself is matched on that key.
      */
     private boolean matchesBodyPolicy(JsonNode policy, JsonNode body) {
         if (!policy.isObject()) {
@@ -1903,6 +1907,16 @@ public class SnsService implements Resettable, ResourceProvider {
                 continue;
             }
             JsonNode bodyValue = (body != null && body.isObject()) ? body.get(key) : null;
+            int dot = key.indexOf('.');
+            if (bodyValue == null && dot > 0 && dot < key.length() - 1) {
+                ObjectNode rest = objectMapper.createObjectNode();
+                rest.set(key.substring(dot + 1), ruleOrNested);
+                JsonNode parent = (body != null && body.isObject()) ? body.get(key.substring(0, dot)) : null;
+                if (!matchesBodyPolicy(rest, parent)) {
+                    return false;
+                }
+                continue;
+            }
             if (ruleOrNested.isArray()) {
                 if (!matchesBodyRules(bodyValue, ruleOrNested)) {
                     return false;
