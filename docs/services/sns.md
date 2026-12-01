@@ -153,6 +153,8 @@ Supported subscription protocols:
 
 For `FilterPolicyScope=MessageBody`, nested policy objects descend into JSON objects and arrays.
 An object inside an array matches when one array element satisfies the complete nested policy.
+A policy key with a dot names a nested path, as on AWS: `{"store.city": ["seattle"]}` is the same
+rule as `{"store": {"city": ["seattle"]}}`. A body that has the dotted key itself is matched on it.
 
 For SQS subscriptions, Floci retries a failed delivery up to three times total, with two immediate
 retries. If all attempts fail and the subscription has a `RedrivePolicy` containing a valid
