@@ -837,7 +837,7 @@ public class ApiGatewayExecuteController {
                 return exact;
             }
         }
-        return settings.get("*/*");
+        return settings.get(MethodSetting.STAGE_WIDE_KEY);
     }
 
     private static String escapeJsonPointer(String segment) {
