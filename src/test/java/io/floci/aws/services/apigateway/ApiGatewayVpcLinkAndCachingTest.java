@@ -101,7 +101,10 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
 
-        given().contentType(ContentType.JSON).body("{\"authorizationType\":\"NONE\"}")
+        // Declares the tenant parameter a test keys its cache on, as AWS requires.
+        given().contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\","
+                        + "\"requestParameters\":{\"method.request.querystring.tenant\":false}}")
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
                 .then().statusCode(201);
 

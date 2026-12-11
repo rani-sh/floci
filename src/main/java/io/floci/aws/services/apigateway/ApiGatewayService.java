@@ -639,9 +639,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     private static final Pattern REQUEST_PARAMETER_NAME = Pattern.compile("^[a-zA-Z0-9:._$-]+$");
 
-    private static final String PARAMETER_NAME_ERROR =
-            "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
-                    + "[Parameter name should match the following regular expression: ^[a-zA-Z0-9:._$-]+$]";
+    /** How PutMethod and PutIntegration open a mapping validation error; each error follows, then {@code ]}. */
+    private static final String MAPPING_ERROR_PREFIX =
+            "Invalid mapping expression specified: Validation Result: warnings : [], errors : [";
+
+    private static final String PARAMETER_NAME_ERROR = MAPPING_ERROR_PREFIX
+            + "Parameter name should match the following regular expression: ^[a-zA-Z0-9:._$-]+$]";
 
     private static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
             "method.request.querystring.", "method.request.header.", "method.request.path.");
@@ -659,37 +662,73 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
-     * Fails an import whose integration names a path parameter by its greedy template spelling,
-     * {@code method.request.path.proxy+}, as a request parameter source or a cache key. The method
-     * stores that parameter as {@code method.request.path.proxy}, and AWS refuses both spellings with
-     * these messages, measured against real AWS. Without the check the mapping would import and
-     * resolve to nothing.
+     * The method request sources an integration may map, each with the prefix of the declared
+     * parameter it reads: a multi-value source reads the parameter its single-value form declares.
      */
-    private static void rejectGreedySpellingInIntegration(String httpMethod, String path,
-                                                          Map<String, Object> integrationExt) {
-        String envelope = "Errors found during import:\n\tUnable to put integration on '" + httpMethod
-                + "' for resource at path '" + path + "': ";
-        if (integrationExt.get("requestParameters") instanceof Map<?, ?> parameters) {
-            for (Object source : parameters.values()) {
-                if (source instanceof String expression && isGreedyPathSpelling(expression)) {
-                    throw new AwsException("BadRequestException", envelope
-                            + "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
-                            + "[Invalid mapping expression parameter specified: " + expression + "]", 400);
+    private static final Map<String, String> METHOD_REQUEST_SOURCES = Map.of(
+            "method.request.path.", "method.request.path.",
+            "method.request.querystring.", "method.request.querystring.",
+            "method.request.multivaluequerystring.", "method.request.querystring.",
+            "method.request.header.", "method.request.header.",
+            "method.request.multivalueheader.", "method.request.header.");
+
+    /**
+     * Returns why an integration of {@code method} may not map {@code requestParameters} or key its
+     * cache on {@code cacheKeyParameters}, or null when it may, as AWS's PutIntegration,
+     * UpdateIntegration and import answer, measured. Floci checks it on PutIntegration and the import;
+     * its UpdateIntegration refuses the {@code /requestParameters} and {@code /cacheKeyParameters}
+     * patch paths as unsupported, so nothing reaches it from there yet. A method request source must name a parameter
+     * the method declares, with its case, in its single- or multi-value form, so the greedy template
+     * spelling {@code method.request.path.proxy+} of the declared {@code method.request.path.proxy} is
+     * refused too. The body and a JSONPath into it (AWS stores whatever follows
+     * {@code method.request.body}), context and stage variables, and a quoted static value need no
+     * declaration. A cache key must be a declared parameter, named as the method names
+     * it. The sources are checked before the keys.
+     */
+    private static String integrationSourceError(MethodConfig method, Map<?, ?> requestParameters,
+                                                 List<?> cacheKeyParameters) {
+        Set<String> declared = method.getRequestParameters().keySet();
+        if (requestParameters != null) {
+            for (Object value : requestParameters.values()) {
+                String error = mappingSourceError(String.valueOf(value), declared);
+                if (error != null) {
+                    return error;
                 }
             }
         }
-        if (integrationExt.get("cacheKeyParameters") instanceof List<?> keys) {
-            for (Object key : keys) {
-                if (key instanceof String expression && isGreedyPathSpelling(expression)) {
-                    throw new AwsException("BadRequestException",
-                            envelope + "Invalid cache key parameter specified", 400);
+        if (cacheKeyParameters != null) {
+            for (Object key : cacheKeyParameters) {
+                if (!declared.contains(String.valueOf(key))) {
+                    return "Invalid cache key parameter specified";
                 }
             }
         }
+        return null;
     }
 
-    private static boolean isGreedyPathSpelling(String expression) {
-        return expression.startsWith("method.request.path.") && expression.endsWith("+");
+    private static String mappingSourceError(String source, Set<String> declared) {
+        if (isStaticValue(source) || source.startsWith("method.request.body")
+                || namesAfter(source, "context.") || namesAfter(source, "stageVariables.")) {
+            return null;
+        }
+        for (Map.Entry<String, String> location : METHOD_REQUEST_SOURCES.entrySet()) {
+            if (namesAfter(source, location.getKey())) {
+                String parameter = location.getValue() + source.substring(location.getKey().length());
+                return declared.contains(parameter) ? null
+                        : MAPPING_ERROR_PREFIX + "Invalid mapping expression parameter specified: " + source + "]";
+            }
+        }
+        return MAPPING_ERROR_PREFIX + "Invalid mapping expression specified: " + source + "]";
+    }
+
+    /** Whether {@code source} is a quoted static value, such as {@code 'application/json'}. */
+    private static boolean isStaticValue(String source) {
+        return source.length() >= 2 && source.startsWith("'") && source.endsWith("'");
+    }
+
+    /** Whether {@code source} starts with {@code prefix} and names something after it. */
+    private static boolean namesAfter(String source, String prefix) {
+        return source.startsWith(prefix) && source.length() > prefix.length();
     }
 
     /**
@@ -847,6 +886,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public Integration putIntegration(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
+        String sourceError = integrationSourceError(method,
+                request.get("requestParameters") instanceof Map<?, ?> parameters ? parameters : null,
+                request.get("cacheKeyParameters") instanceof List<?> keys ? keys : null);
+        if (sourceError != null) {
+            throw new AwsException("BadRequestException", sourceError, 400);
+        }
 
         Integration integration = new Integration();
         integration.setType((String) request.get("type"));
@@ -2581,11 +2626,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (source == null) {
             return false;
         }
-        if (source.length() >= 2 && source.startsWith("'") && source.endsWith("'")) {
+        if (isStaticValue(source)) {
             return true;
         }
         for (String prefix : GATEWAY_RESPONSE_PARAMETER_SOURCES) {
-            if (source.startsWith(prefix) && source.length() > prefix.length()) {
+            if (namesAfter(source, prefix)) {
                 return true;
             }
         }
@@ -5557,7 +5602,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             methodRequest.put("requestValidatorId", defaultValidatorId);
         }
 
-        putMethodReplacing(region, apiId, resourceId, httpMethod, methodRequest);
+        MethodConfig method = putMethodReplacing(region, apiId, resourceId, httpMethod, methodRequest);
 
         // Extract x-amazon-apigateway-integration extension
         Map<String, Object> integrationExt = null;
@@ -5578,7 +5623,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         if (integrationExt != null) {
-            rejectGreedySpellingInIntegration(httpMethod, path, integrationExt);
+            String sourceError = integrationSourceError(method,
+                    integrationExt.get("requestParameters") instanceof Map<?, ?> parameters ? parameters : null,
+                    integrationExt.get("cacheKeyParameters") instanceof List<?> keys ? keys : null);
+            if (sourceError != null) {
+                throw new AwsException("BadRequestException", "Errors found during import:\n\tUnable to put "
+                        + "integration on '" + httpMethod + "' for resource at path '" + path + "': " + sourceError,
+                        400);
+            }
             applyIntegration(region, apiId, resourceId, httpMethod, integrationExt);
         }
         if (operation.getResponses() != null) {

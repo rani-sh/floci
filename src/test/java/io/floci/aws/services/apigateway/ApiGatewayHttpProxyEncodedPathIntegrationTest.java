@@ -23,6 +23,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,6 +43,8 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
     private static HttpServer backendServer;
     private static int backendPort;
 
+    private static final Pattern MAPPED_PARAMETER =
+            Pattern.compile("\"(method\\.request\\.(?:path|querystring|header)\\.[^\"]+)\"");
     private static final AtomicReference<String> lastRawPath = new AtomicReference<>();
     private static final AtomicReference<String> lastRawQuery = new AtomicReference<>();
 
@@ -99,8 +103,14 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         }
         String method = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
 
+        // A mapping reads only the method request parameters its method declares, as in AWS.
+        StringBuilder declared = new StringBuilder();
+        Matcher source = MAPPED_PARAMETER.matcher(requestParametersJson == null ? "" : requestParametersJson);
+        while (source.find()) {
+            declared.append(declared.isEmpty() ? "" : ",").append('"').append(source.group(1)).append("\":false");
+        }
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body("{\"authorizationType\":\"NONE\",\"requestParameters\":{" + declared + "}}")
                 .when().put(method)
                 .then().statusCode(201);
         given().contentType(ContentType.JSON)
