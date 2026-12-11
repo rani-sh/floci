@@ -1440,7 +1440,7 @@ public class ApiGatewayExecuteController {
             putQueryStringParameters(node, uriInfo);
             putMultiValueQueryStringParameters(node, uriInfo);
 
-            Map<String, String> pathParams = extractPathParams(resourcePath, requestPath);
+            Map<String, String> pathParams = requestPathParams(resourcePath, requestPath);
             ObjectNode ppNode = node.putObject("pathParameters");
             if (!pathParams.isEmpty()) {
                 pathParams.forEach(ppNode::put);
