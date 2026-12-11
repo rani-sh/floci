@@ -44,9 +44,11 @@ public final class JacksonConfig {
     private static final int LARGE_PAYLOAD_MAX_STRING_LENGTH = 100_000_000; // 100 MB
     // Jackson 2's longest string; Jackson 3 raised the default to 100 MB.
     private static final int JACKSON2_MAX_STRING_LENGTH = 20_000_000;
-    // Jackson 2's read and write nesting limit; Jackson 3 lowered both defaults to 500, and its
-    // builderWithJackson2Defaults() / configureForJackson2() leave them at 500.
-    private static final int JACKSON2_MAX_NESTING_DEPTH = 1000;
+    /**
+     * Jackson 2's read and write nesting limit, which every mapper here sets. Jackson 3 lowered both
+     * defaults to 500, and its builderWithJackson2Defaults() / configureForJackson2() leave them at 500.
+     */
+    public static final int JACKSON2_MAX_NESTING_DEPTH = 1000;
 
     private JacksonConfig() {
     }
