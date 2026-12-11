@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -667,12 +668,29 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                                       String requestTemplate) {
         // POST makes the HTTP integration's rendered request body observable at the echo backend.
         String integrationMethod = "HTTP".equals(type) && "GET".equals(method) ? "POST" : method;
+        declareMappedParameters(method, parameters);
         given().contentType(ContentType.JSON)
                 .body(Map.of("type", type, "httpMethod", integrationMethod,
                         "uri", "http://127.0.0.1:" + backend.getAddress().getPort() + "/users/{principal}/{proxy}",
                         "requestParameters", parameters, "requestTemplates", Map.of("application/json",
                                 requestTemplate)))
                 .put(methodPath + method + "/integration").then().statusCode(201);
+    }
+
+    /** Declares on the method each method request parameter the mapping reads, as AWS requires. */
+    private void declareMappedParameters(String method, Map<String, String> parameters) {
+        List<Map<String, String>> operations = new ArrayList<>();
+        for (String source : parameters.values()) {
+            String declared = source.replace("method.request.multivalueheader.", "method.request.header.")
+                    .replace("method.request.multivaluequerystring.", "method.request.querystring.");
+            if (declared.matches("method\\.request\\.(path|querystring|header)\\..+")) {
+                operations.add(Map.of("op", "add", "path", "/requestParameters/" + declared, "value", "false"));
+            }
+        }
+        if (!operations.isEmpty()) {
+            given().contentType(ContentType.JSON).body(Map.of("patchOperations", operations))
+                    .patch(methodPath + method).then().statusCode(200);
+        }
     }
 
     private void deploy() {

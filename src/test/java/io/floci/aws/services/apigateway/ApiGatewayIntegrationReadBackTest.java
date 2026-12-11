@@ -47,7 +47,8 @@ class ApiGatewayIntegrationReadBackTest {
                 .then().statusCode(201).extract().path("id");
 
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body("{\"authorizationType\":\"NONE\","
+                        + "\"requestParameters\":{\"method.request.querystring.tenant\":false}}")
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/POST")
                 .then().statusCode(201);
 

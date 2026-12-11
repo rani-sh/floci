@@ -113,8 +113,10 @@ class ApiGatewayHttpNonProxyIntegrationTest {
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
 
+        // Declares the query string parameters the tests map, as AWS requires.
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body("{\"authorizationType\":\"NONE\",\"requestParameters\":{"
+                        + "\"method.request.querystring.tenant\":false,\"method.request.querystring.mode\":false}}")
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/POST")
                 .then().statusCode(201);
 

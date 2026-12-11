@@ -110,7 +110,10 @@ class ApiGatewayBinaryContentHandlingTest {
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
 
-        given().contentType(ContentType.JSON).body("{\"authorizationType\":\"NONE\"}")
+        // Declares the echo parameter ECHO_QUERY_MAPPING maps, as AWS requires.
+        given().contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\","
+                        + "\"requestParameters\":{\"method.request.querystring.echo\":false}}")
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/POST")
                 .then().statusCode(201);
 

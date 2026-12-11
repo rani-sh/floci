@@ -993,7 +993,8 @@ class ApiGatewayAwsIntegrationTest {
 
         given()
                 .contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body("{\"authorizationType\":\"NONE\",\"requestParameters\":{"
+                        + "\"method.request.querystring.itemId\":false,\"method.request.header.X-Source\":false}}")
                 .when().put("/restapis/" + apiId + "/resources/" + resId + "/methods/POST")
                 .then().statusCode(201);
 
