@@ -280,7 +280,7 @@ class ApiGatewayV2DomainNameIntegrationTest {
         String restApiId = createRestApi("root-spelling-api");
         given()
             .contentType(ContentType.JSON)
-            .body("{\"restApiId\":\"%s\",\"stage\":\"$default\",\"basePath\":\"\"}".formatted(restApiId))
+            .body("{\"restApiId\":\"%s\",\"stage\":\"prod\",\"basePath\":\"\"}".formatted(restApiId))
         .when()
             .post("/domainnames/" + otherDomain + "/basepathmappings")
         .then()
@@ -444,13 +444,6 @@ class ApiGatewayV2DomainNameIntegrationTest {
     void aRestApiCanBeMappedUnderAKeyWithSeveralLevels() {
         // AWS takes a REST API here too: the v2 API is how a REST API gets a multi-level mapping.
         String restApiId = createRestApi("v2-mapped-rest-api");
-        given()
-            .contentType(ContentType.JSON)
-            .body("{\"stageName\":\"prod\"}")
-        .when()
-            .post("/restapis/" + restApiId + "/deployments")
-        .then()
-            .statusCode(201);
         given()
             .contentType(ContentType.JSON)
             .body("""
@@ -656,8 +649,9 @@ class ApiGatewayV2DomainNameIntegrationTest {
             .body("domainNameConfigurations[0].certificateName", is("regional-name"));
     }
 
+    /** A REST API deployed to a {@code prod} stage, which a mapping may name. */
     private static String createRestApi(String name) {
-        return given()
+        String restApiId = given()
                 .contentType(ContentType.JSON)
                 .body("{\"name\":\"" + name + "\"}")
             .when()
@@ -665,6 +659,14 @@ class ApiGatewayV2DomainNameIntegrationTest {
             .then()
                 .statusCode(201)
                 .extract().path("id");
+        given()
+            .contentType(ContentType.JSON)
+            .body("{\"stageName\":\"prod\"}")
+        .when()
+            .post("/restapis/" + restApiId + "/deployments")
+        .then()
+            .statusCode(201);
+        return restApiId;
     }
 
     private static void createRegionalDomain(String domain) {

@@ -29,8 +29,9 @@ class BasePathMappingRecordDeletionTest {
 
     private String domainWithRootMapping(String domainName) {
         service.createDomainName(REGION, Map.of("domainName", domainName));
-        service.createBasePathMapping(REGION, domainName,
-                Map.of("restApiId", "api123", "stage", "prod"));
+        String apiId = service.createRestApi(REGION, Map.of("name", "record-deletion")).getId();
+        service.createDeployment(REGION, apiId, Map.of("stageName", "prod"));
+        service.createBasePathMapping(REGION, domainName, Map.of("restApiId", apiId, "stage", "prod"));
         return domainName;
     }
 

@@ -17,7 +17,7 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
     @Test
     void testCreateAndUpdateBasePathMapping() {
-        String apiId = createRestApi("mapping-api");
+        String apiId = createRestApi("mapping-api", "before", "after");
         createDomain("mapping.example.test");
         createMapping("mapping.example.test", "v1", apiId, "before");
         patch("mapping.example.test", "v1", "/stage", "after").statusCode(200).body("basePath", equalTo("v1")).body("restApiId", equalTo(apiId)).body("stage", equalTo("after"));
@@ -114,6 +114,31 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
                 .then().statusCode(200).body("item.size()", equalTo(1)).body("item[0].basePath", equalTo("(none)"));
     }
 
+    @Test
+    void aV1MappingNeedsARestApiAndAStageThatExist() {
+        String apiId = createRestApi("exists-rest");
+        String otherApiId = createRestApi("exists-other", "dev");
+        createDomain("exists.example.test");
+
+        postMapping("exists.example.test", "a", "abcde12345", "prod")
+                .statusCode(400).body("message", equalTo("Invalid REST API identifier specified"));
+        postMapping("exists.example.test", "b", apiId, "nope")
+                .statusCode(400).body("message", equalTo("Invalid stage identifier specified"));
+        // Without a stage, callers name it in the request path.
+        postMapping("exists.example.test", "c", apiId, null).statusCode(201);
+
+        createMapping("exists.example.test", "v1", apiId);
+        patch("exists.example.test", "v1", "/restapiId", "abcde12345")
+                .statusCode(400).body("message", equalTo("Invalid REST API identifier specified"));
+        patch("exists.example.test", "v1", "/stage", "nope")
+                .statusCode(400).body("message", equalTo("Invalid stage identifier specified"));
+        // The other API has no prod stage, which the mapping keeps naming.
+        patch("exists.example.test", "v1", "/restapiId", otherApiId)
+                .statusCode(400).body("message", equalTo("Invalid stage identifier specified"));
+        given().when().get("/domainnames/exists.example.test/basepathmappings/v1")
+                .then().statusCode(200).body("restApiId", equalTo(apiId)).body("stage", equalTo("prod"));
+    }
+
     private static void createDomain(String domainName) {
         given().contentType("application/json").body("{\"domainName\":\"" + domainName + "\"}")
                 .when().post("/domainnames").then().statusCode(201);
@@ -127,17 +152,24 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
         postMapping(domainName, basePath, restApiId, stage).statusCode(201);
     }
 
+    /** Posts a mapping; a null {@code stage} leaves the field out. */
     private static ValidatableResponse postMapping(String domainName, String basePath, String restApiId,
                                                    String stage) {
+        String stageField = stage == null ? "" : ",\"stage\":\"" + stage + "\"";
         return given().contentType("application/json")
-                .body("{\"basePath\":\"" + basePath + "\",\"restApiId\":\"" + restApiId + "\",\"stage\":\""
-                        + stage + "\"}")
+                .body("{\"basePath\":\"" + basePath + "\",\"restApiId\":\"" + restApiId + "\"" + stageField + "}")
                 .when().post("/domainnames/" + domainName + "/basepathmappings").then();
     }
 
-    private static String createRestApi(String name) {
-        return given().contentType("application/json").body("{\"name\":\"" + name + "\"}")
+    /** A REST API deployed to each of {@code stages}, {@code prod} when none is named. */
+    private static String createRestApi(String name, String... stages) {
+        String apiId = given().contentType("application/json").body("{\"name\":\"" + name + "\"}")
                 .when().post("/restapis").then().statusCode(201).extract().path("id");
+        for (String stage : stages.length == 0 ? new String[] {"prod"} : stages) {
+            given().contentType("application/json").body("{\"stageName\":\"" + stage + "\"}")
+                    .when().post("/restapis/" + apiId + "/deployments").then().statusCode(201);
+        }
+        return apiId;
     }
 
     private static String createV2Api(String name, String protocolType) {
