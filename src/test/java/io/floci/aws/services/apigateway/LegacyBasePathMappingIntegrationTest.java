@@ -40,11 +40,15 @@ class LegacyBasePathMappingIntegrationTest {
                 new TypeReference<Map<String, BasePathMapping>>() {});
     }
 
+    private String canonicalApiId;
+
     private void seedLegacyState() {
         // REGIONAL: the v2 mapping API this test reads through refuses an EDGE domain, as AWS does.
         service.createDomainName(REGION, Map.of("domainName", DOMAIN, "endpointType", "REGIONAL"));
         // The canonical root, as writes produce it today.
-        service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", "api-canonical", "stage", "prod"));
+        canonicalApiId = service.createRestApi(REGION, Map.of("name", "legacy-canonical")).getId();
+        service.createDeployment(REGION, canonicalApiId, Map.of("stageName", "prod"));
+        service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", canonicalApiId, "stage", "prod"));
         // And one the old write path left under the empty key; its field still reads "(none)".
         mappings().put(REGION + "::" + DOMAIN + "::", new BasePathMapping("", "api-legacy", "prod"));
     }
@@ -78,7 +82,7 @@ class LegacyBasePathMappingIntegrationTest {
             .get("/v2/domainnames/" + DOMAIN + "/apimappings/" + canonicalId)
         .then()
             .statusCode(200)
-            .body("apiId", is("api-canonical"));
+            .body("apiId", is(canonicalApiId));
 
         // Deleting the legacy record removes that record, not the canonical root beside it.
         given()
@@ -98,6 +102,6 @@ class LegacyBasePathMappingIntegrationTest {
             .get("/v2/domainnames/" + DOMAIN + "/apimappings/" + canonicalId)
         .then()
             .statusCode(200)
-            .body("apiId", is("api-canonical"));
+            .body("apiId", is(canonicalApiId));
     }
 }

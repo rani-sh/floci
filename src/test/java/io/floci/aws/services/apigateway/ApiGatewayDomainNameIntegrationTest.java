@@ -321,7 +321,7 @@ class ApiGatewayDomainNameIntegrationTest {
         createDomain("""
                 {"domainName":"%s","regionalCertificateArn":"%s"}
                 """.formatted(domain, CERTIFICATE_ARN));
-        String mapping = "{\"basePath\":\"v1\",\"restApiId\":\"abc123def4\",\"stage\":\"prod\"}";
+        String mapping = "{\"basePath\":\"v1\",\"restApiId\":\"" + restApiWithProdStage() + "\",\"stage\":\"prod\"}";
         given().contentType(ContentType.JSON).body(mapping)
             .when().post("/domainnames/" + domain + "/basepathmappings").then().statusCode(201);
 
@@ -342,8 +342,9 @@ class ApiGatewayDomainNameIntegrationTest {
     void concurrentMappingCreatesOnOneBasePathAdmitExactlyOne() throws Exception {
         String domain = "mapping-race.apigw-domain-it.example.com";
         service.createDomainName(REGION, Map.of("domainName", domain));
+        String apiId = restApiWithProdStage();
         Outcome outcome = race(8, () -> service.createBasePathMapping(REGION, domain,
-                Map.of("basePath", "v1", "restApiId", "abc123def4", "stage", "prod")), "ConflictException");
+                Map.of("basePath", "v1", "restApiId", apiId, "stage", "prod")), "ConflictException");
 
         assertEquals(1, outcome.succeeded(), "one base path holds one mapping, so exactly one caller may create it");
         assertEquals(7, outcome.rejected());
@@ -411,5 +412,12 @@ class ApiGatewayDomainNameIntegrationTest {
 
     private static void deleteDomain(String domain) {
         given().when().delete("/domainnames/" + domain).then().statusCode(202);
+    }
+
+    /** A REST API deployed to a {@code prod} stage, which a base path mapping may name. */
+    private String restApiWithProdStage() {
+        String apiId = service.createRestApi(REGION, Map.of("name", "mapped-api")).getId();
+        service.createDeployment(REGION, apiId, Map.of("stageName", "prod"));
+        return apiId;
     }
 }
