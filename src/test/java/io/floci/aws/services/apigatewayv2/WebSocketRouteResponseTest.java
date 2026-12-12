@@ -33,6 +33,7 @@ class WebSocketRouteResponseTest {
     private static String integrationId;
     private static String routeWithResponseId;
     private static String routeWithoutResponseId;
+    private static String routeResponseOnlyId;
 
     // ──────────────────────────── Setup ────────────────────────────
 
@@ -121,6 +122,25 @@ class WebSocketRouteResponseTest {
                 .then()
                 .statusCode(201)
                 .extract().path("routeId");
+
+        // A $default route response without the expression, as Terraform's aws_apigatewayv2_route_response adds one
+        routeResponseOnlyId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"routeResponseOnly","target":"integrations/%s"}
+                        """.formatted(integrationId))
+                .when().post("/v2/apis/" + wsApiId + "/routes")
+                .then()
+                .statusCode(201)
+                .extract().path("routeId");
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeResponseKey":"$default"}
+                        """)
+                .when().post("/v2/apis/" + wsApiId + "/routes/" + routeResponseOnlyId + "/routeresponses")
+                .then()
+                .statusCode(201);
     }
 
     // ──────────────────────────── Test 1: Response returned when routeResponseSelectionExpression set ────────────────────────────
@@ -129,7 +149,8 @@ class WebSocketRouteResponseTest {
     @Order(10)
     void responseReturnedWhenRouteResponseExpressionSet() throws Exception {
         // When a route has a non-null routeResponseSelectionExpression,
-        // the integration response body is sent back to the client
+        // the integration response body is sent back to the client.
+        // AWS sends it only when the route also has a route response; Floci keeps answering this route.
         WebSocketTestSupport.MessageCapture capture = new WebSocketTestSupport.MessageCapture();
         WebSocket ws = connectWebSocketWithListener(wsApiId, "test", capture);
         assertNotNull(ws);
@@ -163,6 +184,22 @@ class WebSocketRouteResponseTest {
         assertThrows(TimeoutException.class, () -> {
             capture.getResponse(3, TimeUnit.SECONDS);
         }, "Should NOT receive a response when routeResponseSelectionExpression is null");
+
+        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+        Thread.sleep(500);
+    }
+
+    @Test
+    @Order(25)
+    void responseReturnedWhenTheRouteHasARouteResponseWithoutTheExpression() throws Exception {
+        // AWS answers a route that has a route response, whether or not it has a selection expression (measured).
+        WebSocketTestSupport.MessageCapture capture = new WebSocketTestSupport.MessageCapture();
+        WebSocket ws = connectWebSocketWithListener(wsApiId, "test", capture);
+        assertNotNull(ws);
+
+        ws.sendText("{\"action\":\"routeResponseOnly\",\"data\":\"hello\"}", true).join();
+
+        assertEquals("extracted-body", capture.getResponse(15, TimeUnit.SECONDS));
 
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
         Thread.sleep(500);
