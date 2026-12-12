@@ -40,6 +40,9 @@ public class WebSocketProxyEventBuilder {
 
     /**
      * Build a CONNECT event from the upgrade request.
+     *
+     * @param authorizer         what the {@code $connect} authorizer returned, or null without one
+     * @param integrationLatency how long the authorizer took, in milliseconds, which only this event reports
      */
     public String buildConnectEvent(String connectionId, String apiId, String stageName,
                                     String region, long connectedAt,
@@ -47,7 +50,7 @@ public class WebSocketProxyEventBuilder {
                                     Map<String, List<String>> queryParams,
                                     String sourceIp, String userAgent,
                                     Map<String, String> stageVariables,
-                                    Map<String, Object> authorizerContext) {
+                                    Map<String, String> authorizer, long integrationLatency) {
         ObjectNode event = objectMapper.createObjectNode();
 
         putHeaders(event, headers);
@@ -59,10 +62,9 @@ public class WebSocketProxyEventBuilder {
         ObjectNode requestContext = buildRequestContext(connectionId, "$connect", "CONNECT",
                 apiId, stageName, region, connectedAt, sourceIp, userAgent);
 
-        // Include authorizer context in requestContext if present
-        if (authorizerContext != null && !authorizerContext.isEmpty()) {
-            ObjectNode authorizerNode = objectMapper.valueToTree(authorizerContext);
-            requestContext.set("authorizer", authorizerNode);
+        ObjectNode authorizerNode = putAuthorizer(requestContext, authorizer);
+        if (authorizerNode != null) {
+            authorizerNode.put("integrationLatency", integrationLatency);
         }
 
         event.set("requestContext", requestContext);
@@ -84,22 +86,25 @@ public class WebSocketProxyEventBuilder {
                                     String body, String sourceIp, String userAgent,
                                     Map<String, String> stageVariables) {
         return buildMessageEvent(connectionId, routeKey, apiId, stageName, region, connectedAt,
-                body, sourceIp, userAgent, stageVariables, false);
+                body, sourceIp, userAgent, stageVariables, false, null);
     }
 
     /**
      * Build a MESSAGE event from an incoming WebSocket message with explicit base64 encoding flag.
      *
      * @param isBase64Encoded true if the body is base64-encoded binary data
+     * @param authorizer      what the connection's {@code $connect} authorizer returned, or null without one
      */
     public String buildMessageEvent(String connectionId, String routeKey, String apiId,
                                     String stageName, String region, long connectedAt,
                                     String body, String sourceIp, String userAgent,
-                                    Map<String, String> stageVariables, boolean isBase64Encoded) {
+                                    Map<String, String> stageVariables, boolean isBase64Encoded,
+                                    Map<String, String> authorizer) {
         ObjectNode event = objectMapper.createObjectNode();
 
         ObjectNode requestContext = buildRequestContext(connectionId, routeKey, "MESSAGE",
                 apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        putAuthorizer(requestContext, authorizer);
         event.set("requestContext", requestContext);
 
         if (body != null) {
@@ -120,15 +125,18 @@ public class WebSocketProxyEventBuilder {
 
     /**
      * Build a DISCONNECT event.
+     *
+     * @param authorizer what the connection's {@code $connect} authorizer returned, or null without one
      */
     public String buildDisconnectEvent(String connectionId, String apiId, String stageName,
                                        String region, long connectedAt,
                                        String sourceIp, String userAgent,
-                                       Map<String, String> stageVariables) {
+                                       Map<String, String> stageVariables, Map<String, String> authorizer) {
         ObjectNode event = objectMapper.createObjectNode();
 
         ObjectNode requestContext = buildRequestContext(connectionId, "$disconnect", "DISCONNECT",
                 apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        putAuthorizer(requestContext, authorizer);
         event.set("requestContext", requestContext);
 
         event.putNull("body");
@@ -219,6 +227,19 @@ public class WebSocketProxyEventBuilder {
         ctx.put("apiId", apiId);
 
         return ctx;
+    }
+
+    /**
+     * Sets {@code requestContext.authorizer}, what the connection's {@code $connect} authorizer returned, which AWS
+     * gives every event of the connection. Returns the node, or null when the connection has no authorizer.
+     */
+    private static ObjectNode putAuthorizer(ObjectNode requestContext, Map<String, String> authorizer) {
+        if (authorizer == null) {
+            return null;
+        }
+        ObjectNode node = requestContext.putObject("authorizer");
+        authorizer.forEach(node::put);
+        return node;
     }
 
     private void putHeaders(ObjectNode event, Map<String, List<String>> headers) {

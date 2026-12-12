@@ -329,7 +329,8 @@ public class WebSocketHandler {
                     // Authorizer allowed — proceed with $connect integration
                     proceedWithConnectIntegration(ctx, connectRoute, region, apiId, stageName,
                             finalConnectionId, finalConnectedAt, finalSourceIp, finalUserAgent,
-                            finalStageVariables, headers, queryParams, authResult.context());
+                            finalStageVariables, headers, queryParams, authResult.authorizer(),
+                            authResult.integrationLatency());
                 }).onFailure(e -> {
                     LOG.warnv("Lambda authorizer invocation failed for API {0}: {1}",
                             apiId, e.getMessage());
@@ -341,18 +342,19 @@ public class WebSocketHandler {
                 Map<String, List<String>> queryParams = extractQueryParams(ctx);
                 proceedWithConnectIntegration(ctx, connectRoute, region, apiId, stageName,
                         connectionId, connectedAt, sourceIp, userAgent,
-                        stageVariables, headers, queryParams, null);
+                        stageVariables, headers, queryParams, null, 0);
             }
         } else {
             // No $connect route — complete the upgrade directly
             completeUpgrade(ctx, connectionId, apiId, stageName, region,
-                    connectedAt, sourceIp, userAgent);
+                    connectedAt, sourceIp, userAgent, null);
         }
     }
 
     /**
      * Proceed with the $connect integration invocation after authorizer check.
-     * The authorizerContext parameter holds the extracted authorizer context (may be null if no authorizer).
+     * {@code authorizer} is what the authorizer returned, null without one, and {@code authorizerLatency} how long
+     * it took.
      */
     private void proceedWithConnectIntegration(RoutingContext ctx, Route connectRoute,
                                                String region, String apiId, String stageName,
@@ -361,7 +363,7 @@ public class WebSocketHandler {
                                                Map<String, String> stageVariables,
                                                Map<String, List<String>> headers,
                                                Map<String, List<String>> queryParams,
-                                               Map<String, Object> authorizerContext) {
+                                               Map<String, String> authorizer, long authorizerLatency) {
         // Resolve the $connect integration
         String integrationId = parseIntegrationId(connectRoute.getTarget());
         Integration integration;
@@ -373,10 +375,10 @@ public class WebSocketHandler {
             return;
         }
 
-        // Build the CONNECT proxy event with authorizer context
+        // Build the CONNECT proxy event with what the authorizer returned
         String eventJson = proxyEventBuilder.buildConnectEvent(
                 connectionId, apiId, stageName, region, connectedAt,
-                headers, queryParams, sourceIp, userAgent, stageVariables, authorizerContext);
+                headers, queryParams, sourceIp, userAgent, stageVariables, authorizer, authorizerLatency);
 
         // Execute the blocking Lambda invocation on a worker thread
         final Integration finalIntegration = integration;
@@ -395,7 +397,7 @@ public class WebSocketHandler {
             if (result.statusCode() >= 200 && result.statusCode() <= 299) {
                 // 2xx — complete the WebSocket upgrade with response headers from Lambda
                 completeUpgradeWithHeaders(ctx, connectionId, apiId, stageName, region,
-                        connectedAt, sourceIp, userAgent, result.headers());
+                        connectedAt, sourceIp, userAgent, result.headers(), authorizer);
             } else {
                 // Non-2xx — reject the upgrade
                 LOG.debugv("$connect route returned status {0}, rejecting upgrade for API {1}",
@@ -422,12 +424,13 @@ public class WebSocketHandler {
      */
     private void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
                                  String stageName, String region, long connectedAt,
-                                 String sourceIp, String userAgent) {
+                                 String sourceIp, String userAgent, Map<String, String> authorizer) {
         ctx.request().toWebSocket().onSuccess(ws -> {
-            // Register the connection
+            // Register the connection, with what its authorizer returned for every later event
             ConnectionInfo connectionInfo = new ConnectionInfo(
                     connectionId, apiId, stageName, region,
                     connectedAt, connectedAt, sourceIp, userAgent);
+            connectionInfo.setAuthorizer(authorizer);
             connectionManager.register(connectionId, connectionInfo, ws);
 
             LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
@@ -478,7 +481,7 @@ public class WebSocketHandler {
     private void completeUpgradeWithHeaders(RoutingContext ctx, String connectionId, String apiId,
                                             String stageName, String region, long connectedAt,
                                             String sourceIp, String userAgent,
-                                            Map<String, String> responseHeaders) {
+                                            Map<String, String> responseHeaders, Map<String, String> authorizer) {
         // Add custom headers to the upgrade response before completing the WebSocket handshake
         if (responseHeaders != null && !responseHeaders.isEmpty()) {
             for (Map.Entry<String, String> header : responseHeaders.entrySet()) {
@@ -491,7 +494,7 @@ public class WebSocketHandler {
                 ctx.response().putHeader(header.getKey(), header.getValue());
             }
         }
-        completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent, authorizer);
     }
 
     /**
@@ -643,11 +646,12 @@ public class WebSocketHandler {
         long connectedAt = connectionInfo != null ? connectionInfo.getConnectedAt() : System.currentTimeMillis();
         String sourceIp = connectionInfo != null ? connectionInfo.getSourceIp() : "127.0.0.1";
         String userAgent = connectionInfo != null ? connectionInfo.getUserAgent() : "";
+        Map<String, String> authorizer = connectionInfo != null ? connectionInfo.getAuthorizer() : null;
 
         // Build MESSAGE proxy event
         String eventJson = proxyEventBuilder.buildMessageEvent(
                 connectionId, effectiveRouteKey, apiId, stageName, region,
-                connectedAt, message, sourceIp, userAgent, stageVariables, isBinary);
+                connectedAt, message, sourceIp, userAgent, stageVariables, isBinary, authorizer);
 
         // Invoke integration on a worker thread to avoid blocking the event loop
         final Integration finalIntegration = integration;
@@ -715,6 +719,7 @@ public class WebSocketHandler {
         long connectedAt = connectionInfo != null ? connectionInfo.getConnectedAt() : System.currentTimeMillis();
         String sourceIp = connectionInfo != null ? connectionInfo.getSourceIp() : "127.0.0.1";
         String userAgent = connectionInfo != null ? connectionInfo.getUserAgent() : "";
+        Map<String, String> authorizer = connectionInfo != null ? connectionInfo.getAuthorizer() : null;
 
         // Unregister the connection IMMEDIATELY so it is gone from the maps right away
         connectionManager.unregister(connectionId);
@@ -749,7 +754,7 @@ public class WebSocketHandler {
             // Build DISCONNECT proxy event
             String eventJson = proxyEventBuilder.buildDisconnectEvent(
                     connectionId, apiId, stageName, region, connectedAt,
-                    sourceIp, userAgent, stageVariables);
+                    sourceIp, userAgent, stageVariables, authorizer);
 
             // Execute the blocking Lambda invocation on a worker thread
             final Integration finalIntegration = integration;

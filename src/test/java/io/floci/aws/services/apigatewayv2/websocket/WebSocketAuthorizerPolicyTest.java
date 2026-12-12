@@ -99,9 +99,10 @@ class WebSocketAuthorizerPolicyTest {
         assertEquals(expectedStatus, result.statusCode());
         assertEquals(expectedStatus == 200, result.allowed());
         if (result.allowed()) {
-            assertEquals(Map.of("tenant", 7), result.context());
+            // AWS gives the connection's events the principal and each context value as a string
+            assertEquals(Map.of("principalId", "user", "tenant", "7"), result.authorizer());
         } else {
-            assertNull(result.context());
+            assertNull(result.authorizer());
         }
     }
 }
