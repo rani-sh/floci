@@ -180,7 +180,7 @@ public class SnsService implements Resettable, ResourceProvider {
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
 
     /** The most levels a body policy can descend, Jackson's limit on how deep a parsed body nests. */
-    private static final int MAX_BODY_POLICY_DEPTH = 1000;
+    private static final int MAX_BODY_POLICY_DEPTH = JacksonConfig.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
