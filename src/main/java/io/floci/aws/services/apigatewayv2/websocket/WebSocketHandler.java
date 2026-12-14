@@ -158,7 +158,7 @@ public class WebSocketHandler {
             ctx.next();
             return;
         }
-        processUpgrade(ctx, mapping.getRestApiId(), mapping.getStage(), domain.region());
+        processUpgrade(ctx, mapping.getRestApiId(), mapping.getStage(), domain.region(), domain.domainName());
     }
 
     /**
@@ -214,7 +214,7 @@ public class WebSocketHandler {
         // the fallback for the regionless built-in suffixes that carry no region label.
         String region = apiGatewayV2Service.resolveApiRegion(preferredRegion, apiId);
 
-        processUpgrade(ctx, apiId, stageName, region);
+        processUpgrade(ctx, apiId, stageName, region, null);
     }
 
     /**
@@ -253,7 +253,7 @@ public class WebSocketHandler {
 
         // Resolve region from the request Authorization header, or the execute-api host.
         String region = resolveRegionFromVertxRequest(ctx);
-        processUpgrade(ctx, apiId, stageName, region);
+        processUpgrade(ctx, apiId, stageName, region, null);
     }
 
     /**
@@ -261,7 +261,8 @@ public class WebSocketHandler {
      * Shared by the custom domain route, the path form ({@code /ws/{apiId}/{stage}}) and the
      * AWS-style execute-api subdomain host route.
      */
-    private void processUpgrade(RoutingContext ctx, String apiId, String stageName, String region) {
+    private void processUpgrade(RoutingContext ctx, String apiId, String stageName, String region,
+                                String domainName) {
         // Validate the API exists and is a WEBSOCKET protocol API
         Api api;
         try {
@@ -301,6 +302,7 @@ public class WebSocketHandler {
         // The connection's record, which its authorizer completes and every event of it reads
         ConnectionInfo connection = new ConnectionInfo(connectionId, apiId, stageName, region,
                 connectedAt, connectedAt, sourceIp, userAgent);
+        connection.setDomainName(domainName);
 
         // Load stage variables (default to empty map if null)
         Map<String, String> stageVariables = stage.getStageVariables() != null
