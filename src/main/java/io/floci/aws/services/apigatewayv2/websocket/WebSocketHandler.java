@@ -3,7 +3,6 @@ package io.floci.aws.services.apigatewayv2.websocket;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
@@ -47,7 +46,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 
 /**
@@ -292,7 +290,7 @@ public class WebSocketHandler {
         }
 
         // Generate a unique connectionId (AWS format: base64-encoded random bytes, ~10-14 chars)
-        String connectionId = generateConnectionId();
+        String connectionId = WebSocketProxyEventBuilder.newId();
         long connectedAt = System.currentTimeMillis();
 
         // Extract source IP and user agent from the upgrade request
@@ -804,18 +802,6 @@ public class WebSocketHandler {
         } catch (Exception e) {
             LOG.debugv("Failed to write message to connection {0}: {1}", connectionId, e.getMessage());
         }
-    }
-
-    /**
-     * Generate a connection ID matching the AWS format.
-     * AWS connection IDs are URL-safe base64-encoded random bytes, typically 10-14 characters
-     * (e.g. "L0SM9cOFvHcCIhw", "d2ljbGVz").
-     * Uses 9 random bytes → 12 base64url characters (no padding).
-     */
-    private static String generateConnectionId() {
-        byte[] bytes = new byte[9];
-        ThreadLocalRandom.current().nextBytes(bytes);
-        return Base64Url.encode(bytes);
     }
 
     /**
