@@ -184,6 +184,18 @@ public class ScheduleInvoker {
         TargetKind kind = TargetKind.of(target);
         String payload = templatedPayload(kind, schedule, input, scheduledAt);
         String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
+        String request = templatedTargetRequest(schedule, kind, payload, executionId);
+        // An ECS target is checked on its camelCase RunTask request, as it is delivered.
+        if (kind != TargetKind.ECS_RUN_TASK && kind != TargetKind.UNSUPPORTED) {
+            if (!assumesRole(schedule)) {
+                return request;
+            }
+            JsonNode sent = objectMapper.readTree(request);
+            // The Step Functions API's members are camelCase, as a universal target's request is checked.
+            requireAllowed(schedule, templatedAction(kind, arn),
+                    kind == TargetKind.STEP_FUNCTIONS ? ApiShapeConverter.convert(sent, SDK_MEMBERS) : sent,
+                    targetRegion);
+        }
         switch (kind) {
             case SQS -> {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
@@ -217,7 +229,7 @@ public class ScheduleInvoker {
             case UNSUPPORTED ->
                     throw new UnsupportedOperationException("Scheduler: unsupported target ARN type: " + arn);
         }
-        return templatedTargetRequest(schedule, kind, payload, executionId);
+        return request;
     }
 
     /**
@@ -509,6 +521,15 @@ public class ScheduleInvoker {
             request.setOverrides(ecsJson.parseTaskOverride(overrides));
         }
         ecsService.runTask(request, region);
+    }
+
+    /**
+     * The universal target action a templated target's delivery is, which its role has to be allowed as the same
+     * request made directly: an EventBridge target's is EventBridge's own {@code PutEvents}.
+     */
+    private static String templatedAction(TargetKind kind, String arn) {
+        return kind == TargetKind.EVENT_BRIDGE ? "eventbridge:putEvents"
+                : UniversalTargetServices.templatedAction(AwsArnUtils.parse(arn).service());
     }
 
     private boolean assumesRole(Schedule schedule) {

@@ -73,6 +73,13 @@ an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
 
+With IAM enforcement on, every other templated target is called as the schedule's `RoleArn` too, and the
+role must be allowed the call the target makes, as the same request made directly would be:
+`sqs:SendMessage` on the queue, `lambda:InvokeFunction` on the function, `sns:Publish` on the topic,
+`states:StartExecution` on the state machine or `events:PutEvents` on the event bus. A refusal carries
+the target service's access denied code, as a universal target's does, and is not retried. A role that
+does not trust `scheduler.amazonaws.com` delivers nothing and leaves nothing in the dead-letter queue.
+
 When `Input` is present, Floci replaces the Scheduler context attributes in it
 on every invocation, for templated and universal (`aws-sdk`) targets alike:
 `<aws.scheduler.schedule-arn>` with the schedule ARN,
